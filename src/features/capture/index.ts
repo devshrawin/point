@@ -6,7 +6,7 @@ import type { CaptureShot } from './types';
 export * from './types';
 export { captureFrame, captureFrameWithThumb, clampCanvasSize, coverSourceRect, infoLines, formatDistance, type FrameResult } from './compose';
 export { insertExif, addExifToBlob, parseExif, buildTiff } from './exif';
-export { createGallery, createIdbStore, createMemoryStore, makeThumbnail, createDbCache, withFallback, MAX_SHOTS, THUMB_SIZE, type Gallery, type ShotStore } from './gallery';
+export { createGallery, createIdbStore, createMemoryStore, createDbCache, withFallback, MAX_SHOTS, THUMB_SIZE, type Gallery, type ShotStore } from './gallery';
 export { createCaptureButton, createGallerySheet, type CaptureButton, type GallerySheet } from './ui';
 
 let defaultGallery: Gallery | null = null;

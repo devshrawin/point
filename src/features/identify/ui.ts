@@ -1,5 +1,6 @@
 // "What is that?" button + answer card. Vanilla DOM, textContent only, scoped `.pt-id-` CSS.
 
+import { trapDialog, type DialogHandle } from '../../ui/a11y';
 import { matchPoi, type CandidatePoi } from './context';
 import { IdentifyError, type IdentifyResult } from './identify';
 
@@ -23,7 +24,7 @@ const CSS = `
 .pt-id-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
 .pt-id-chip{padding:3px 8px;border-radius:10px;background:rgba(255,255,255,.12);font-size:11px}
 .pt-id-actions{display:flex;gap:8px;justify-content:flex-end}
-.pt-id-primary{background:#4c8dff;color:#fff}
+.pt-id-primary{background:#1f5fd6;color:#fff}
 .pt-id-secondary{background:rgba(255,255,255,.14);color:#fff}
 .pt-id-error{color:#ffb4a8;margin:0 0 10px}
 .pt-id-shimmer{display:grid;gap:8px;margin-bottom:10px}
@@ -34,6 +35,8 @@ const CSS = `
 .pt-id-consent{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.55)}
 .pt-id-consent>div{max-width:360px;padding:18px;border-radius:16px;background:#1c1c26;color:#f2f2f6;font:15px/1.4 system-ui,sans-serif}
 .pt-id-consent p{margin:0 0 14px}
+.pt-id-consent h2{margin:0 0 8px;font-size:17px}
+.pt-id-sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .pt-id-consent button{min-height:44px;min-width:44px;padding:0 16px;border:0;border-radius:22px;font:600 15px/1 system-ui,sans-serif;cursor:pointer}
 `;
 
@@ -87,11 +90,19 @@ export function createIdentifyButton(container: HTMLElement, deps: IdentifyButto
       const overlay = el('div', 'pt-id-consent');
       overlay.setAttribute('role', 'dialog');
       overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-labelledby', 'pt-id-consent-title');
+      overlay.setAttribute('aria-describedby', 'pt-id-consent-text');
       const box = el('div');
+      const heading = el('h2', undefined, 'Send data to AI proxy?');
+      heading.id = 'pt-id-consent-title';
+      const para = el('p', undefined, CONSENT_TEXT);
+      para.id = 'pt-id-consent-text';
+      let dlg: DialogHandle | null = null;
       const row = el('div', 'pt-id-actions');
       const cancel = el('button', 'pt-id-secondary', 'Cancel');
       const ok = el('button', 'pt-id-primary', 'Continue');
       const done = (v: boolean) => {
+        dlg?.release();
         overlay.remove();
         resolve(v);
       };
@@ -106,10 +117,10 @@ export function createIdentifyButton(container: HTMLElement, deps: IdentifyButto
         done(true);
       };
       row.append(cancel, ok);
-      box.append(el('p', undefined, CONSENT_TEXT), row);
+      box.append(heading, para, row);
       overlay.append(box);
       document.body.appendChild(overlay);
-      ok.focus();
+      dlg = trapDialog(overlay, () => done(false), { initialFocus: ok, opener: btn });
     });
 
   btn.addEventListener('click', () => {
@@ -168,14 +179,31 @@ export function createIdentifyCard(container: HTMLElement, deps: IdentifyCardDep
   ensureStyle();
   const card = el('div', 'pt-id-card');
   card.hidden = true;
-  card.setAttribute('role', 'status');
-  card.setAttribute('aria-live', 'polite');
-  container.appendChild(card);
-
-  const close = () => {
-    card.hidden = true;
-    deps.onClose?.();
+  // Non-modal dialog (the camera stays usable). Announcements go through a separate polite live region.
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'false');
+  card.setAttribute('aria-label', 'Identification');
+  const live = el('div', 'pt-id-sr');
+  live.setAttribute('role', 'status');
+  live.setAttribute('aria-live', 'polite');
+  container.append(live, card);
+  let dlg: DialogHandle | null = null;
+  const release = (): void => {
+    dlg?.release();
+    dlg = null;
   };
+  /** Move focus into the card once content is ready (not while loading, so the busy button keeps context). */
+  const enter = (): void => {
+    if (!dlg) dlg = trapDialog(card, close, { modal: false, opener: document.querySelector<HTMLElement>('.pt-id-btn') });
+    else dlg.refocus();
+  };
+
+  function close(): void {
+    card.hidden = true;
+    release();
+    live.textContent = '';
+    deps.onClose?.();
+  }
   const closeBtn = () => {
     const b = el('button', 'pt-id-secondary', 'Close');
     b.type = 'button';
@@ -184,6 +212,7 @@ export function createIdentifyCard(container: HTMLElement, deps: IdentifyCardDep
   };
   const reset = () => {
     card.replaceChildren();
+    card.removeAttribute('aria-labelledby');
     card.hidden = false;
   };
 
@@ -193,17 +222,23 @@ export function createIdentifyCard(container: HTMLElement, deps: IdentifyCardDep
       reset();
       const sh = el('div', 'pt-id-shimmer');
       sh.append(el('i'), el('i'), el('i'));
+      sh.setAttribute('aria-hidden', 'true');
       card.append(sh);
+      live.textContent = 'Identifying…';
     },
     showError(err) {
       reset();
       const row = el('div', 'pt-id-actions');
       row.append(closeBtn());
       card.append(el('p', 'pt-id-error', errorMessage(err)), row);
+      live.textContent = errorMessage(err);
+      enter();
     },
     showResult(r) {
       reset();
       const title = el('h3', 'pt-id-title', r.name ?? 'Not sure');
+      title.id = 'pt-id-title';
+      card.setAttribute('aria-labelledby', 'pt-id-title');
       if (r.kind) title.append(el('span', 'pt-id-kind', r.kind));
       card.append(title);
 
@@ -214,6 +249,7 @@ export function createIdentifyCard(container: HTMLElement, deps: IdentifyCardDep
       bar.setAttribute('aria-valuemin', '0');
       bar.setAttribute('aria-valuemax', '100');
       bar.setAttribute('aria-valuenow', String(pct));
+      bar.setAttribute('aria-label', 'Confidence');
       const fill = el('i');
       fill.style.width = `${pct}%`;
       bar.append(fill);
@@ -227,6 +263,7 @@ export function createIdentifyCard(container: HTMLElement, deps: IdentifyCardDep
       }
       if (r.usedContext.length) {
         const chips = el('div', 'pt-id-chips');
+        chips.setAttribute('role', 'group');
         chips.setAttribute('aria-label', 'Used context');
         for (const c of r.usedContext) chips.append(el('span', 'pt-id-chip', c));
         card.append(chips);
@@ -245,10 +282,18 @@ export function createIdentifyCard(container: HTMLElement, deps: IdentifyCardDep
       }
       row.append(closeBtn());
       card.append(row);
+      live.textContent = `${r.name ?? 'Not sure'}${r.kind ? `, ${r.kind}` : ''}. ${Math.round(r.confidence * 100)} percent confidence. ${r.summary}`;
+      enter();
     },
     hide: () => {
       card.hidden = true;
+      release();
+      live.textContent = '';
     },
-    destroy: () => card.remove(),
+    destroy: () => {
+      release();
+      live.remove();
+      card.remove();
+    },
   };
 }

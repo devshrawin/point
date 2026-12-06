@@ -105,6 +105,29 @@ function parseResult(o: unknown): IdentifyResult | null {
   };
 }
 
+export const IDENTIFY_TIMEOUT_MS = 45_000;
+
+/** Combines the caller's signal with a timeout; `timedOut()` tells which one fired. */
+function withTimeout(signal: AbortSignal | undefined, ms: number): { signal: AbortSignal; timedOut: () => boolean; done: () => void } {
+  const ac = new AbortController();
+  let timed = false;
+  const timer = setTimeout(() => {
+    timed = true;
+    ac.abort();
+  }, ms);
+  const onAbort = () => ac.abort();
+  if (signal?.aborted) ac.abort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: ac.signal,
+    timedOut: () => timed,
+    done: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
 export async function identifyTarget(opts: IdentifyOptions): Promise<IdentifyResult> {
   if (!opts.proxyUrl?.trim()) throw new IdentifyError('no-proxy', 'No identify proxy URL configured');
   let image = opts.image;
@@ -113,15 +136,31 @@ export async function identifyTarget(opts: IdentifyOptions): Promise<IdentifyRes
     image = captureFrame(opts.video, opts.pane);
   }
   const doFetch = opts.fetch ?? fetch;
+  const t = withTimeout(opts.signal, IDENTIFY_TIMEOUT_MS);
+  try {
+    return await request(opts, doFetch, image, t.signal, t.timedOut);
+  } finally {
+    t.done();
+  }
+}
+
+async function request(
+  opts: IdentifyOptions,
+  doFetch: typeof fetch,
+  image: string,
+  signal: AbortSignal,
+  timedOut: () => boolean,
+): Promise<IdentifyResult> {
   let res: Response;
   try {
-    res = await doFetch(identifyUrl(opts.proxyUrl), {
+    res = await doFetch(identifyUrl(opts.proxyUrl!), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ image, context: opts.context }),
-      signal: opts.signal,
+      signal,
     });
   } catch (e) {
+    if (timedOut()) throw new IdentifyError('network', 'Timed out');
     if (opts.signal?.aborted || (e as { name?: string })?.name === 'AbortError') {
       throw new IdentifyError('aborted', 'Request cancelled');
     }

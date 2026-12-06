@@ -204,6 +204,31 @@ function parseAnswer(text) {
   };
 }
 
+/** Reads the request body as text; returns null (and cancels the stream) once more than `max` bytes arrive. */
+async function readCapped(req, max) {
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    all.set(c, off);
+    off += c.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
 async function handleIdentify(req, env, CORS, createClient) {
   const json = (obj, status = 200, extra = {}) =>
     new Response(JSON.stringify(obj), {
@@ -225,13 +250,14 @@ async function handleIdentify(req, env, CORS, createClient) {
 
   const declared = Number(req.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return err(413, 'body too large (max 1.5 MB)');
+  // Read the stream with a byte counter so chunked bodies (no content-length) are capped too.
   let text;
   try {
-    text = await req.text();
+    text = await readCapped(req, MAX_BODY_BYTES);
   } catch {
     return err(400, 'unreadable body');
   }
-  if (text.length > MAX_BODY_BYTES) return err(413, 'body too large (max 1.5 MB)');
+  if (text === null) return err(413, 'body too large (max 1.5 MB)');
 
   let body;
   try {
@@ -318,13 +344,13 @@ export function createWorker({ createClient: make = createClient } = {}) {
       .filter(Boolean);
     // The identify route spends money: never serve it without an origin allowlist.
     if (new URL(req.url).pathname === '/identify' && !allowed.length) {
-      return new Response('configure ALLOWED_ORIGINS', { status: 403 });
+      return new Response('configure ALLOWED_ORIGINS', { status: 403, headers: { 'Access-Control-Allow-Origin': '*' } });
     }
     let CORS = corsFor('*');
     if (allowed.length) {
       const origin = req.headers.get('Origin');
       if (!origin || !allowed.includes(origin)) {
-        return new Response('origin not allowed', { status: 403, headers: { Vary: 'Origin' } });
+        return new Response('origin not allowed', { status: 403, headers: { 'Access-Control-Allow-Origin': '*', Vary: 'Origin' } });
       }
       CORS = corsFor(origin);
     }

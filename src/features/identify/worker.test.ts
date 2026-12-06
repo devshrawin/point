@@ -40,10 +40,31 @@ describe('POST /identify', () => {
     const r = await worker.fetch(req({ image: JPEG, context: ctx }), { ANTHROPIC_API_KEY: 'k' });
     expect(r.status).toBe(403);
     expect(await r.text()).toBe('configure ALLOWED_ORIGINS');
+    expect(r.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(beta).not.toHaveBeenCalled();
   });
   it('403 for a foreign origin', async () => {
-    expect((await worker.fetch(req({ image: JPEG, context: ctx }, { origin: 'https://evil.example' }), env)).status).toBe(403);
+    const r = await worker.fetch(req({ image: JPEG, context: ctx }, { origin: 'https://evil.example' }), env);
+    expect(r.status).toBe(403);
+    expect(r.headers.get('Access-Control-Allow-Origin')).toBe('*');
+  });
+  it('413 for an oversize chunked body without content-length', async () => {
+    const chunk = new TextEncoder().encode('x'.repeat(256 * 1024));
+    let sent = 0;
+    const stream = new ReadableStream({
+      pull(c) {
+        if (sent++ >= 8) return c.close();
+        c.enqueue(chunk);
+      },
+    });
+    const r = new Request('https://w.dev/identify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Origin: ORIGIN, 'CF-Connecting-IP': `10.1.0.${++n}` },
+      body: stream,
+      duplex: 'half',
+    } as RequestInit);
+    expect((await worker.fetch(r, env)).status).toBe(413);
+    expect(beta).not.toHaveBeenCalled();
   });
   it('400 for bad image / context / json, 415 for content-type', async () => {
     const bad = async (b: unknown, t?: string) => (await worker.fetch(req(b, { type: t }), env)).status;

@@ -69,6 +69,8 @@ export function createHorizonStrip(container: HTMLElement): HorizonStrip {
   root.className = 'pt-hz-strip';
   const canvas = document.createElement('canvas');
   canvas.className = 'pt-hz-canvas';
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', 'Skyline profile of the terrain around you, with sun, moon and peak markers');
   const text = document.createElement('div');
   text.className = 'pt-hz-text';
   root.append(canvas, text);

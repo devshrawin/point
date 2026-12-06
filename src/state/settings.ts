@@ -41,20 +41,50 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 const KEY = 'point.settings.v1';
+/** Stored schema version. Only keys that differ from the defaults are stored, so changed defaults reach users. */
+export const SETTINGS_VERSION = 2;
 
-export function loadSettings(): Settings {
+type Stored = Record<string, unknown>;
+
+function readStored(): Stored | null {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<Settings>) };
+    if (!raw) return null;
+    const o: unknown = JSON.parse(raw);
+    return o && typeof o === 'object' && !Array.isArray(o) ? (o as Stored) : null;
   } catch {
-    /* storage unavailable or corrupt: use defaults */
+    return null; // storage unavailable or corrupt
   }
-  return { ...DEFAULT_SETTINGS };
+}
+
+export function loadSettings(): Settings {
+  const out: Record<string, unknown> = { ...DEFAULT_SETTINGS };
+  const stored = readStored();
+  if (!stored) return out as unknown as Settings;
+  const migrated: Stored = { ...stored };
+  if (migrated.v === undefined) {
+    // Legacy blobs persisted the full object, freezing then-current defaults.
+    if (migrated.fov === 63) delete migrated.fov;
+    if (migrated.aircraftProxy === '') delete migrated.aircraftProxy;
+  }
+  for (const k of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
+    const v = migrated[k];
+    if (v === undefined) continue;
+    const def = DEFAULT_SETTINGS[k];
+    if (typeof v !== typeof def) continue; // wrong type: drop
+    if (typeof v === 'number' && !Number.isFinite(v)) continue;
+    out[k] = v;
+  }
+  return out as unknown as Settings;
 }
 
 export function saveSettings(s: Settings): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(s));
+    const diff: Stored = { v: SETTINGS_VERSION };
+    for (const k of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
+      if (s[k] !== DEFAULT_SETTINGS[k]) diff[k] = s[k];
+    }
+    localStorage.setItem(KEY, JSON.stringify(diff));
   } catch {
     /* ignore */
   }

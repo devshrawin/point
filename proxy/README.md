@@ -36,6 +36,31 @@ Request: `GET /?lat=51.47&lon=-0.45&nm=25` → readsb-style JSON (`ac[]` from ad
 Terms: adsb.lol data is ODbL (credit "adsb.lol"); adsb.fi open data is personal /
 non-commercial only and requires attribution with a link to adsb.fi.
 
+## Cost protection (read before enabling `/identify`)
+
+`POST /identify` spends your Anthropic credit on every call. Treat the worker's own checks as a speed bump,
+not a guarantee:
+
+- **The `Origin` header is spoofable outside browsers.** `ALLOWED_ORIGINS` only stops other *websites* from
+  using your worker from a visitor's browser; `curl` or a script can send any `Origin` it likes.
+- **The per-isolate rate limiter is best effort.** Its counters live in one Worker isolate's memory, reset on
+  restart and are not shared between isolates or locations, so a determined client can exceed it.
+- **`https://<user>.github.io` is one origin shared by every project under that account.** Allowing it
+  allows all of those sites (and anything an attacker publishes under the same user), not just Point.
+  Use a custom domain if you can.
+
+Do these as well:
+
+1. Add a **Cloudflare rate-limiting rule** (Security > WAF > Rate limiting rules) on the path `/identify`,
+   e.g. 10 requests per minute per IP, action Block. This is enforced at the edge for all isolates.
+2. Set a **Workers spend cap / usage notifications** in the Cloudflare dashboard so a flood cannot run up
+   Workers charges.
+3. Set a **spend limit on the Anthropic API key** (Anthropic Console > Limits / workspace spend limit) and use
+   a dedicated key for this worker so it can be revoked on its own.
+4. Optional, stronger: **Cloudflare Turnstile.** The client obtains a Turnstile token in the page and sends it
+   with the request; the worker verifies it against `https://challenges.cloudflare.com/turnstile/v0/siteverify`
+   with your secret before calling Anthropic, and rejects with `403` otherwise. This is not implemented here.
+
 ## AI "What is that?" (`POST /identify`)
 
 The same worker relays a camera frame plus location context to the Claude Messages API

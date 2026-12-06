@@ -15,7 +15,7 @@ type from `../ar/pois`. All exports via `index.ts`. Azimuth = degrees clockwise 
   lat/lon rounded to 0.001 deg (~100 m), eyeElev rounded to 1 m, azStep, maxDist and terrain/sampler id; profiles with missing > 2% are not cached; `clearHorizonCache()`.
 - `ElevationSampler = (lat, lon, zoom) => number|null` (sync); `terrainSampler(terrain)` reads loaded tiles
   (failed tiles -> null, counted in `missing`). Rays with no data fall back to the geometric dip.
-- query: `horizonAlt(h, az)` (linear, wraps), `makeHorizonAlt(h)` (callback for sky), `horizonDist`,
+- query: `horizonAlt(h, az)` (linear, wraps), `makeHorizonAlt(h)` (callback for sky),
   `isBelowHorizon(h, az, alt)`, `peakOnHorizon(h, az, pois, tolM=300)`, `skylinePeaks(h, pois)`,
   `terrainSunset(h, date)` / `terrainSunrise(h, date)`, `sunsetText(s)` -> "Sun sets behind ridge at 18:42 (12 min early)",
   `sunriseText`. Times are formatted in the device's local time zone.

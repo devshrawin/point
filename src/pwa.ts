@@ -34,9 +34,18 @@ function showUpdate(worker: ServiceWorker): void {
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {
+    // Clear a stale flag left by a previous update reload so it cannot trigger surprise reloads.
+    sessionStorage.removeItem('pt-pwa-updating');
     navigator.serviceWorker
       .register(`${import.meta.env.BASE_URL}sw.js`)
       .then((reg) => {
+        // Re-check for a new version when the app returns to the foreground (throttled).
+        let lastCheck = Date.now();
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState !== 'visible' || Date.now() - lastCheck < 30 * 60_000) return;
+          lastCheck = Date.now();
+          reg.update().catch(() => {});
+        });
         const watch = (w: ServiceWorker | null) => {
           if (!w) return;
           w.addEventListener('statechange', () => {

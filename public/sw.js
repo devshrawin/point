@@ -32,27 +32,31 @@ self.addEventListener('message', (e) => {
 });
 
 // Keep a fetch-time stamp in a header so we can expire entries without opaque-response issues.
+// Runs off the response path (via event.waitUntil); failures (quota etc.) are swallowed by the caller.
 async function put(cfg, req, res) {
   const cache = await caches.open(cfg.name);
-  const body = await res.clone().blob();
+  const body = await res.blob();
   const headers = new Headers(res.headers);
   headers.set('x-point-cached', String(Date.now()));
   await cache.put(req, new Response(body, { status: res.status, statusText: res.statusText, headers }));
   const keys = await cache.keys(); // insertion order: oldest first
   for (let i = 0; i < keys.length - cfg.max; i++) await cache.delete(keys[i]);
 }
+function store(event, cfg, req, res) {
+  event.waitUntil(put(cfg, req, res.clone()).catch(() => {}));
+}
 function fresh(cfg, res) {
   const t = Number(res.headers.get('x-point-cached') || 0);
   return Date.now() - t < cfg.ttl;
 }
 
-async function cacheFirst(cfg, req) {
+async function cacheFirst(event, cfg, req) {
   const cache = await caches.open(cfg.name);
   const hit = await cache.match(req);
   if (hit && fresh(cfg, hit)) return hit;
   try {
     const res = await fetch(req);
-    if (res.ok) await put(cfg, req, res);
+    if (res.ok) store(event, cfg, req, res);
     return res;
   } catch (err) {
     if (hit) return hit; // stale beats nothing when offline
@@ -60,15 +64,41 @@ async function cacheFirst(cfg, req) {
   }
 }
 
-async function networkFirst(cfg, req) {
+async function networkFirst(event, cfg, req) {
   try {
     const res = await fetch(req);
-    if (res.ok) await put(cfg, req, res);
+    if (res.ok) store(event, cfg, req, res);
     return res;
   } catch (err) {
     const hit = await (await caches.open(cfg.name)).match(req);
     if (hit && fresh(cfg, hit)) return hit;
     throw err;
+  }
+}
+
+const NAV_TIMEOUT_MS = 3000;
+async function cachedShell() {
+  return (await caches.match('./index.html')) || (await caches.match('./'));
+}
+// Network-first with a timeout race: slow networks fall back to the cached shell.
+async function navigate(event, req) {
+  const net = fetch(req).then((res) => {
+    if (res.ok) event.waitUntil(caches.open(SHELL_CACHE).then((c) => c.put('./index.html', res.clone())).catch(() => {}));
+    return res;
+  });
+  net.catch(() => {}); // avoid unhandled rejection if the timeout wins
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), NAV_TIMEOUT_MS);
+  });
+  try {
+    const res = await Promise.race([net, timeout]);
+    if (res) return res;
+    return (await cachedShell()) || net; // nothing cached: keep waiting for the network
+  } catch {
+    return (await cachedShell()) || Response.error();
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -78,19 +108,17 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
 
   if (url.hostname === 's3.amazonaws.com' && url.pathname.startsWith('/elevation-tiles-prod/')) {
-    event.respondWith(cacheFirst(DEM, req));
+    event.respondWith(cacheFirst(event, DEM, req));
     return;
   }
   if (/(^|\.)tile\.openstreetmap\.org$/.test(url.hostname)) {
-    event.respondWith(networkFirst(OSM, req));
+    event.respondWith(networkFirst(event, OSM, req));
     return;
   }
   if (url.origin !== self.location.origin) return; // everything else cross-origin: network only
 
   if (req.mode === 'navigate') {
-    event.respondWith(
-      fetch(req).catch(async () => (await caches.match('./index.html')) || (await caches.match('./')) || Response.error()),
-    );
+    event.respondWith(navigate(event, req));
     return;
   }
   // Same-origin static: cache-first from the precache, falling back to network (+ runtime fill for /assets/).
@@ -99,7 +127,8 @@ self.addEventListener('fetch', (event) => {
       if (hit) return hit;
       const res = await fetch(req);
       if (res.ok && url.pathname.includes('/assets/')) {
-        (await caches.open(SHELL_CACHE)).put(req, res.clone());
+        const copy = res.clone();
+        event.waitUntil(caches.open(SHELL_CACHE).then((c) => c.put(req, copy)).catch(() => {}));
       }
       return res;
     }),

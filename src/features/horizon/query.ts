@@ -13,11 +13,6 @@ export function horizonAlt(h: HorizonProfile, az: number): number {
   return h.angles[i0]! * (1 - t) + h.angles[i1]! * t;
 }
 
-/** Distance (m) to the horizon-defining point at azimuth (nearest sample). */
-export function horizonDist(h: HorizonProfile, az: number): number {
-  return h.dists[Math.round(norm360(az) / h.azStepDeg) % h.count]!;
-}
-
 /** Callback form for sky module (`visibleSunset(date, lat, lon, cb)`). */
 export function makeHorizonAlt(h: HorizonProfile): (az: number) => number {
   return (az) => horizonAlt(h, az);

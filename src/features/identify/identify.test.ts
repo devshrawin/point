@@ -62,4 +62,29 @@ describe('identifyTarget', () => {
     const e = await kind(run((async () => Response.json({ nope: 1 })) as never));
     expect(e?.kind).toBe('upstream');
   });
+  it('times out with a network error "Timed out"', async () => {
+    vi.useFakeTimers();
+    try {
+      const hang = ((_u: string, init: RequestInit) =>
+        new Promise((_r, rej) => init.signal!.addEventListener('abort', () => rej(new DOMException('x', 'AbortError'))))) as never;
+      const p = kind(run(hang));
+      await vi.advanceTimersByTimeAsync(45_000);
+      const e = await p;
+      expect(e).toMatchObject({ kind: 'network', message: 'Timed out' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('caller abort stays aborted, not timed out', async () => {
+    const ac = new AbortController();
+    const hang = ((_u: string, init: RequestInit) =>
+      new Promise((_r, rej) => init.signal!.addEventListener('abort', () => rej(new DOMException('x', 'AbortError'))))) as never;
+    const p = kind(run(hang, { signal: ac.signal }));
+    ac.abort();
+    expect((await p)?.kind).toBe('aborted');
+  });
+  it('capture errors carry a specific message', async () => {
+    const e = await kind(identifyTarget({ proxyUrl: 'https://w.dev', context, video: { videoWidth: 0, videoHeight: 0 } as HTMLVideoElement }));
+    expect(e).toMatchObject({ kind: 'capture', message: 'camera not ready' });
+  });
 });
