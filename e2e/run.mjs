@@ -186,7 +186,8 @@ try {
     await page.screenshot({ path: SHOT });
 
     assert.ok(requests.some((u) => u.includes('elevation-tiles-prod')), 'terrarium tiles requested via route');
-    const real = errors.filter((e) => !/Failed to load resource|WebGL|GPU stall/i.test(e));
+    const real = errors.filter((e) => !/Failed to load resource/i.test(e));
+    console.log('page errors:', errors);
     assert.deepEqual(real, [], 'no page errors');
     await context.close();
     console.log('ok  ridge scenario:', target);
