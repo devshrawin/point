@@ -141,9 +141,9 @@
   .sheet .close span { width: 30px; height: 30px; border-radius: 50%; background: rgba(0,0,0,.07); display: grid; place-items: center; }
 
   .facts { display: flex; margin: 18px 52px 0 6px; }
-  .facts div { padding-right: 16px; }
+  .facts div { padding-right: 18px; white-space: nowrap; flex: none; }
   .facts div { display: flex; flex-direction: column; gap: 3px; }
-  .facts div + div { padding-left: 16px; border-left: 1px solid rgba(0,0,0,.08); }
+  .facts div + div { padding-left: 18px; border-left: 1px solid rgba(0,0,0,.08); }
   .facts b { font-size: 19px; font-weight: 700; letter-spacing: -.03em; font-feature-settings: "tnum" 1; }
   .facts span { font-size: 12.5px; color: var(--ink-2); font-weight: 500; }
 
@@ -427,7 +427,7 @@
       <g font-family="-apple-system, Inter, sans-serif">
         <text x="324" y="148" font-size="10" font-style="italic" fill="#4F86B0" font-weight="500">Lake</text><text x="324" y="160" font-size="10" font-style="italic" fill="#4F86B0" font-weight="500">Lucerne</text>
         
-        <text x="186" y="258" font-size="10" fill="#8c867b" font-weight="700" letter-spacing="1.4">LUCERNE</text>
+        
         <text x="24" y="70" font-size="8.5" fill="#8a9c78" font-weight="600" letter-spacing=".6">PILATUS RANGE</text>
       </g>
 
@@ -500,8 +500,8 @@
     </span></button>
 
     <div class="facts">
-      <div><b>NW · 312°</b><span>direction</span></div>
-      <div><b>1,690 m</b><span>higher than you</span></div>
+      <div><b>312°</b><span>northwest</span></div>
+      <div><b>1,690 m</b><span>above you</span></div>
       <div><b>±0.6 km</b><span>give or take</span></div>
     </div>
 
@@ -530,7 +530,7 @@
       </div>
       <div class="row">
         <span class="ri"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#111214" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.4 13.4 8.5 15.5l2.1-4.9 4.9-2.1Z" fill="#111214" stroke-linejoin="round"/></svg></span>
-        <span class="rt"><b>Compass is good <span class="ok"></span></b><span>Aim is accurate · checked just now</span></span>
+        <span class="rt"><b>Compass is good <span class="ok"></span></b><span>Your aim is accurate</span></span>
         <button class="act ghost">Recheck</button>
       </div>
     </div>
