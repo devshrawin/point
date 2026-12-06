@@ -13,7 +13,7 @@ import {
   type AircraftMapLayer,
 } from '../features/aircraft';
 import { createCaptureButton, createGallerySheet, getGallery, takeCapture, type CaptureLabel } from '../features/capture';
-import { computeHorizon, createHorizonOverlay, terrainSampler, type HorizonProfile } from '../features/horizon';
+import { computeHorizon, createHorizonOverlay, type HorizonProfile } from '../features/horizon';
 import { checkVisibility, createArLayer, createPoiService, poiPriority, type Poi } from '../features/ar';
 import { createHeightPanel, createSkyLayer, type UiPose } from '../features/sky';
 import {
@@ -420,14 +420,14 @@ export function mountApp(root: HTMLElement): void {
     }
     horizonJob?.ctl.abort();
     const ctl = new AbortController();
-    const t = (horizonTerrain ??= new Terrain(undefined, { maxTiles: 128 }));
+    const t = (horizonTerrain ??= new Terrain(undefined, { maxTiles: 256 }));
     const promise = (async () => {
       const ground = groundElev !== null && groundAt && haversine(groundAt, here) < 25 ? groundElev : await t.getElevation(here.lat, here.lon, 12);
       const h = await computeHorizon({
         lat: here.lat,
         lon: here.lon,
         eyeElev: ground + settings.eyeHeight,
-        sampler: terrainSampler(t),
+        terrain: t,
         signal: ctl.signal,
         onProgress: (f) => horizonListeners.forEach((fn) => fn(f)),
       });

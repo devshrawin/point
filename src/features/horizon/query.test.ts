@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { HorizonProfile } from './profile';
-import { horizonAlt, isBelowHorizon, peakOnHorizon, sunsetText, terrainSunset, skylinePeaks } from './query';
+import { horizonAlt, isBelowHorizon, peakOnHorizon, sunriseText, sunsetText, terrainSunrise, terrainSunset, skylinePeaks } from './query';
 import { sunTimes } from '../sky';
 import { destination } from '../../geo/math';
 import type { Poi } from '../ar/pois';
@@ -49,5 +49,15 @@ describe('query', () => {
     expect(sRidge.minutesEarlier!).toBeGreaterThan(10);
     expect(sFlat.flatSunset!.getTime()).toBe(sunTimes(date, 47, 8).sunset!.getTime());
     expect(sunsetText(sRidge)).toMatch(/^Sun sets behind ridge at \d\d:\d\d \(\d+ min early\)$/);
+  });
+
+  it('sun that never clears the terrain today', () => {
+    const date = new Date('2024-06-21T12:00:00Z');
+    const wall = profile(() => 80, 47, 8);
+    const s = terrainSunset(wall, date);
+    expect(s.time).toBeNull();
+    expect(sunsetText(s)).toBe('Sun stays behind terrain today');
+    expect(sunriseText(terrainSunrise(wall, date))).toBe('Sun stays behind terrain today');
+    expect(sunsetText(terrainSunset(profile(() => 0, 47, 8), date))).toMatch(/^Sun sets at/);
   });
 });

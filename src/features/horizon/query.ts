@@ -1,6 +1,6 @@
 /** Queries on a computed horizon: interpolation, sky visibility, skyline peaks, sunset/sunrise. */
 import { destination, norm360, type LatLon } from '../../geo/math';
-import { sunTimes, visibleSunrise, visibleSunset, type VisibleSunset } from '../sky';
+import { SUN_SEMIDIAMETER, sunPosition, sunTerrainEvents, sunTimes, visibleSunrise, visibleSunset, type VisibleSunset } from '../sky';
 import type { Poi } from '../ar/pois';
 import type { HorizonProfile } from './profile';
 
@@ -82,8 +82,21 @@ export function skylinePeaks(h: HorizonProfile, pois: readonly Poi[], tolM = 300
   return [...best.values()].sort((a, b) => a.az - b.az);
 }
 
-export function terrainSunset(h: HorizonProfile, date: Date): VisibleSunset {
-  return visibleSunset(date, h.lat, h.lon, makeHorizonAlt(h));
+/** True when the sun's upper limb never clears the terrain horizon during the solar day. */
+export function sunNeverVisible(h: HorizonProfile, date: Date): boolean {
+  const alt = makeHorizonAlt(h);
+  if (sunTerrainEvents(date, h.lat, h.lon, alt).length) return false;
+  const noon = sunTimes(date, h.lat, h.lon);
+  const p = sunPosition(noon.solarNoon, h.lat, h.lon);
+  return p.altitude + SUN_SEMIDIAMETER <= alt(p.azimuth);
+}
+
+export type TerrainSunsetResult = VisibleSunset & { neverVisible?: boolean };
+
+export function terrainSunset(h: HorizonProfile, date: Date): TerrainSunsetResult {
+  const r: TerrainSunsetResult = visibleSunset(date, h.lat, h.lon, makeHorizonAlt(h));
+  if (!r.time && sunNeverVisible(h, date)) r.neverVisible = true;
+  return r;
 }
 
 export interface TerrainSunrise {
@@ -93,12 +106,19 @@ export interface TerrainSunrise {
   flatSunrise: Date | null;
   /** Minutes later than the flat-horizon sunrise. */
   minutesLate: number | null;
+  /** Sun never clears the terrain today. */
+  neverVisible?: boolean;
 }
 
 export function terrainSunrise(h: HorizonProfile, date: Date): TerrainSunrise {
   const r = visibleSunrise(date, h.lat, h.lon, makeHorizonAlt(h));
   const flat = sunTimes(date, h.lat, h.lon).sunrise;
-  return { ...r, flatSunrise: flat, minutesLate: r.time && flat ? (r.time.getTime() - flat.getTime()) / 60_000 : null };
+  return {
+    ...r,
+    flatSunrise: flat,
+    minutesLate: r.time && flat ? (r.time.getTime() - flat.getTime()) / 60_000 : null,
+    ...(!r.time && sunNeverVisible(h, date) ? { neverVisible: true } : {}),
+  };
 }
 
 function hhmm(d: Date): string {
@@ -106,7 +126,8 @@ function hhmm(d: Date): string {
 }
 
 /** e.g. "Sun sets behind ridge at 18:42 (12 min early)"; local time of the device. */
-export function sunsetText(s: VisibleSunset): string {
+export function sunsetText(s: TerrainSunsetResult): string {
+  if (s.neverVisible) return 'Sun stays behind terrain today';
   if (!s.time) return s.flatSunset ? `Sun sets at ${hhmm(s.flatSunset)}` : 'No sunset today';
   const early = s.minutesEarlier ?? 0;
   if (early < 1) return `Sun sets at ${hhmm(s.time)}`;
@@ -114,6 +135,7 @@ export function sunsetText(s: VisibleSunset): string {
 }
 
 export function sunriseText(r: TerrainSunrise): string {
+  if (r.neverVisible) return 'Sun stays behind terrain today';
   if (!r.time) return r.flatSunrise ? `Sun rises at ${hhmm(r.flatSunrise)}` : 'No sunrise today';
   const late = r.minutesLate ?? 0;
   if (late < 1) return `Sun rises at ${hhmm(r.time)}`;

@@ -58,7 +58,7 @@ export function skylineScreenPath(
   const proj = makeScreenProjector(pose, cam);
   const segs: { x: number; y: number }[][] = [];
   let cur: { x: number; y: number }[] = [];
-  for (let az = 0; az < 360; az += stepDeg) {
+  for (let az = 0; az <= 360; az += stepDeg) {
     const s = proj(az, horizonAlt(h, az));
     const near = s && Math.abs(s.x) < cam.width * 4 && Math.abs(s.y) < cam.height * 4;
     if (s && near) cur.push(s);

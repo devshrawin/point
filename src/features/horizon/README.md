@@ -5,14 +5,15 @@ camera-overlay calibration aid. Imports `../../geo/{math,terrain}`, `../sky` (pa
 type from `../ar/pois`. All exports via `index.ts`. Azimuth = degrees clockwise from TRUE north.
 
 ## API
-- `computeHorizon({lat, lon, eyeElev, sampler, azStepDeg=1, maxDist=60000, onProgress?, signal?, batch?, noCache?})`
+- `computeHorizon({lat, lon, eyeElev, terrain | sampler, sourceId?, azStepDeg=1, maxDist=60000, onProgress?, signal?, batch?, noCache?})`
   -> `HorizonProfile {lat, lon, eyeElev, azStepDeg, count, angles: Float32Array (deg), dists: Float32Array (m), maxDist, missing}`.
-  `eyeElev` is ABSOLUTE (DEM ground + eye height, as in the ray cast). Marches 30 m steps growing to 300 m
+  `eyeElev` is ABSOLUTE (DEM ground + eye height, as in the ray cast). Prefetches the needed tiles up front (`horizonTiles`, concurrency 6, progress 0..0.9), then marches
+  synchronously on great-circle positions with 30 m steps growing to 300 m, capped at 3 DEM pixels (`marchStep`)
   (`stepAt`), elevation angle = atan2(h - eye - curvatureDrop(d), d) (k = 0.13 refraction from geo/math), max per azimuth.
   Zoom by distance 13 (<5 km) / 12 (<20 km) / 11. Yields to the event loop every `batch` (12) azimuths;
   rejects with an `AbortError` when `signal` aborts. Results cached in memory (6 entries) by
-  lat/lon rounded to 0.001 deg (~100 m), eyeElev rounded to 10 m, azStep and maxDist; `clearHorizonCache()`.
-- `ElevationSampler = (lat, lon, zoom) => Promise<number|null>`; `terrainSampler(terrain)` adapts `geo/terrain`
+  lat/lon rounded to 0.001 deg (~100 m), eyeElev rounded to 1 m, azStep, maxDist and terrain/sampler id; profiles with missing > 2% are not cached; `clearHorizonCache()`.
+- `ElevationSampler = (lat, lon, zoom) => number|null` (sync); `terrainSampler(terrain)` reads loaded tiles
   (failed tiles -> null, counted in `missing`). Rays with no data fall back to the geometric dip.
 - query: `horizonAlt(h, az)` (linear, wraps), `makeHorizonAlt(h)` (callback for sky), `horizonDist`,
   `isBelowHorizon(h, az, alt)`, `peakOnHorizon(h, az, pois, tolM=300)`, `skylinePeaks(h, pois)`,
@@ -27,8 +28,8 @@ type from `../ar/pois`. All exports via `index.ts`. Azimuth = degrees clockwise 
   as sensors/pose.ts), `camera` = {hfovDeg, width, height} in CSS px. Exports `makeScreenProjector`, `skylineScreenPath`.
 
 ## Integration notes
-1. On fix (or when moved > ~100 m), `computeHorizon({lat, lon, eyeElev: groundElev + 1.6, sampler: terrainSampler(terrain), onProgress, signal})`;
-   abort the previous run first. Compute with `await`, it never blocks long. First run fetches ~10-25 tiles at z11-13.
+1. On fix (or when moved > ~100 m), `computeHorizon({lat, lon, eyeElev: groundElev + 1.6, terrain, onProgress, signal})`;
+   abort the previous run first. The terrain should have maxTiles >= 200. First run fetches ~130 tiles at z11-13.
 2. Feed `makeHorizonAlt(h)` to anything taking a `horizonAlt(az)` callback (sky `visibleSunset`, `sunTerrainEvents`).
 3. Overlay: pass the pose AFTER heading offset; strip: pass the corrected heading.
 4. Ground-level eye height should be the DEM elevation at your position + height, otherwise nearby slopes look wrong.

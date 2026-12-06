@@ -76,6 +76,75 @@ export interface TerrainOptions {
   maxTiles?: number;
 }
 
+export interface TileRef {
+  z: number;
+  x: number;
+  y: number;
+}
+
+export interface PrefetchOptions {
+  signal?: AbortSignal;
+  /** Parallel tile fetches (default 6). */
+  concurrency?: number;
+  /** Called after each tile settles (loaded or failed). */
+  onProgress?: (done: number, total: number) => void;
+}
+
+function abortError(): Error {
+  return typeof DOMException !== 'undefined'
+    ? new DOMException('Tile prefetch aborted', 'AbortError')
+    : Object.assign(new Error('Aborted'), { name: 'AbortError' });
+}
+
+/** Metres per DEM pixel at latitude `lat` and Terrarium zoom `z`. */
+export function pixelSizeM(lat: number, z: number): number {
+  return (40075016 * Math.cos((lat * Math.PI) / 180)) / (TILE_SIZE * 2 ** z);
+}
+
+/**
+ * Tiles (zoom z, incl. bilinear neighbours) covering the annulus rMin..rMax metres around a point.
+ * Probed on a polar grid with spacing a quarter of the tile edge, so every tile overlapping the
+ * annulus by more than a sliver is included. Deterministic order: by increasing radius.
+ */
+export function tilesForRadius(lat: number, lon: number, z: number, rMin: number, rMax: number): TileRef[] {
+  const tileM = pixelSizeM(lat, z) * TILE_SIZE;
+  const spacing = tileM / 4;
+  const out = new Map<number, TileRef>();
+  const R = 6371008.8;
+  const p1 = (lat * Math.PI) / 180;
+  const l1 = (lon * Math.PI) / 180;
+  const probe = (plat: number, plon: number): void => {
+    const { gx, gy } = globalPixel(plat, plon, z);
+    const n = 2 ** z;
+    for (const dx of [0, 1]) {
+      for (const dy of [0, 1]) {
+        const ix = Math.floor(gx) + dx;
+        const iy = Math.floor(gy) + dy;
+        const tx = (((Math.floor(ix / TILE_SIZE) % n) + n) % n);
+        const ty = Math.max(0, Math.min(n - 1, Math.floor(iy / TILE_SIZE)));
+        const k = tx * 16384 + ty;
+        if (!out.has(k)) out.set(k, { z, x: tx, y: ty });
+      }
+    }
+  };
+  for (let r = rMin === 0 ? 0 : rMin; r <= rMax + spacing; r += spacing) {
+    const rr = Math.min(r, rMax);
+    if (rr === 0) {
+      probe(lat, lon);
+      continue;
+    }
+    const nAz = Math.max(8, Math.ceil((2 * Math.PI * rr) / spacing));
+    const ang = rr / R;
+    for (let i = 0; i < nAz; i++) {
+      const br = (i / nAz) * 2 * Math.PI;
+      const p2 = Math.asin(Math.sin(p1) * Math.cos(ang) + Math.cos(p1) * Math.sin(ang) * Math.cos(br));
+      const l2 = l1 + Math.atan2(Math.sin(br) * Math.sin(ang) * Math.cos(p1), Math.cos(ang) - Math.sin(p1) * Math.sin(p2));
+      probe((p2 * 180) / Math.PI, (((l2 * 180) / Math.PI + 540) % 360) - 180);
+    }
+  }
+  return [...out.values()];
+}
+
 export class Terrain {
   private readonly cache = new Map<string, Float32Array>(); // insertion order = LRU order
   private readonly pending = new Map<string, Promise<Float32Array>>();
@@ -118,6 +187,7 @@ export class Terrain {
         this.cache.set(key, data);
         while (this.cache.size > this.maxTiles) {
           this.cache.delete(this.cache.keys().next().value as string);
+          this.memo = null;
         }
         return data;
       },
@@ -163,7 +233,45 @@ export class Terrain {
    * Looks up an elevation. `ready` is false if a needed tile is not cached; `value` is null if
    * all four neighbouring samples are invalid (NaN).
    */
+  // One-entry memo of the last tile used by the fast path (sequential samples mostly hit the same tile).
+  private memo: { z: number; tx: number; ty: number; data: Float32Array } | null = null;
+
   private lookup(lat: number, lon: number, z: number): { ready: boolean; value: number | null } {
+    const fast = this.lookupFast(lat, lon, z);
+    if (fast !== undefined) return { ready: true, value: fast };
+    return this.lookupSlow(lat, lon, z);
+  }
+
+  /** Allocation-free bilinear lookup when the 2x2 block lies in one cached tile with valid data; else undefined. */
+  private lookupFast(lat: number, lon: number, z: number): number | undefined {
+    const { gx, gy } = globalPixel(lat, lon, z);
+    const x0 = Math.floor(gx);
+    const y0 = Math.floor(gy);
+    const tx = Math.floor(x0 / TILE_SIZE);
+    const ty = Math.floor(y0 / TILE_SIZE);
+    const px = x0 - tx * TILE_SIZE;
+    const py = y0 - ty * TILE_SIZE;
+    const n = 2 ** z;
+    if (px >= TILE_SIZE - 1 || py >= TILE_SIZE - 1 || tx < 0 || tx >= n || ty < 0 || ty >= n) return undefined;
+    let m = this.memo;
+    if (!m || m.z !== z || m.tx !== tx || m.ty !== ty) {
+      const data = this.cached(z, tx, ty);
+      if (!data) return undefined;
+      m = this.memo = { z, tx, ty, data };
+    }
+    const t = m.data;
+    const i = py * TILE_SIZE + px;
+    const a = t[i]!;
+    const b = t[i + 1]!;
+    const c = t[i + TILE_SIZE]!;
+    const d = t[i + TILE_SIZE + 1]!;
+    if (a !== a || b !== b || c !== c || d !== d) return undefined;
+    const fx = gx - x0;
+    const fy = gy - y0;
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+  }
+
+  private lookupSlow(lat: number, lon: number, z: number): { ready: boolean; value: number | null } {
     const { fx, fy, px } = this.neighbourhood(lat, lon, z);
     const v: number[] = [];
     for (const p of px) {
@@ -204,6 +312,43 @@ export class Terrain {
     if (!r.ready) throw new Error('Elevation tile evicted while sampling');
     if (r.value === null) throw new Error('Elevation data invalid at this location');
     return r.value;
+  }
+
+  /** True if the tile is cached right now. */
+  hasTile(t: TileRef): boolean {
+    return this.cache.has(`${t.z}/${t.x}/${t.y}`);
+  }
+
+  /** Cache capacity in tiles. */
+  get capacity(): number {
+    return this.maxTiles;
+  }
+
+  /**
+   * Loads tiles with bounded concurrency. Failed tiles are skipped (their samples read as null) and
+   * counted in the result. Rejects with an AbortError as soon as `signal` aborts.
+   */
+  async prefetchTiles(list: readonly TileRef[], opts: PrefetchOptions = {}): Promise<{ loaded: number; failed: number }> {
+    const { signal, onProgress } = opts;
+    const conc = Math.max(1, opts.concurrency ?? 6);
+    let next = 0;
+    let done = 0;
+    let failed = 0;
+    const worker = async (): Promise<void> => {
+      while (next < list.length) {
+        if (signal?.aborted) throw abortError();
+        const t = list[next++]!;
+        try {
+          await this.loadTile(t.z, t.x, t.y);
+        } catch {
+          failed++;
+        }
+        onProgress?.(++done, list.length);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(conc, list.length) }, worker));
+    if (signal?.aborted) throw abortError();
+    return { loaded: list.length - failed, failed };
   }
 
   get size(): number {

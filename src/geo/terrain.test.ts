@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeTerrarium, Terrain, TILE_SIZE, type TileFetcher } from './terrain';
+import { decodeTerrarium, Terrain, TILE_SIZE, tilesForRadius, type TileFetcher } from './terrain';
 
 describe('terrarium', () => {
   it('decodes elevation from RGB', () => {
@@ -95,5 +95,37 @@ describe('audit fixes: terrain', () => {
     await t.getElevation(33, -135, 2);
     expect(fetched.length).toBe(n);
     expect(first).toBeGreaterThan(0);
+  });
+});
+
+describe('tilesForRadius / prefetchTiles', () => {
+  it('covers the annulus, includes the centre tile, and dedupes', () => {
+    const t = tilesForRadius(47, 8, 12, 0, 10000);
+    expect(new Set(t.map((x) => `${x.x}/${x.y}`)).size).toBe(t.length);
+    // z12 at 47N: tile ~6.7 km wide -> radius 10 km needs roughly 12-30 tiles
+    expect(t.length).toBeGreaterThan(9);
+    expect(t.length).toBeLessThan(40);
+    expect(tilesForRadius(47, 8, 12, 8000, 10000).length).toBeLessThan(t.length);
+  });
+
+  it('prefetches with bounded concurrency, reports progress, and honours abort', async () => {
+    let inflight = 0;
+    let peak = 0;
+    const terrain = new Terrain(async () => {
+      peak = Math.max(peak, ++inflight);
+      await new Promise((r) => setTimeout(r, 1));
+      inflight--;
+      return new Float32Array(TILE_SIZE * TILE_SIZE);
+    });
+    const list = tilesForRadius(47, 8, 12, 0, 10000);
+    const seen: number[] = [];
+    const res = await terrain.prefetchTiles(list, { concurrency: 4, onProgress: (d) => seen.push(d) });
+    expect(res).toEqual({ loaded: list.length, failed: 0 });
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(seen[seen.length - 1]).toBe(list.length);
+    expect(terrain.hasTile(list[0]!)).toBe(true);
+    const ctl = new AbortController();
+    ctl.abort();
+    await expect(terrain.prefetchTiles(tilesForRadius(10, 10, 12, 0, 5000), { signal: ctl.signal })).rejects.toMatchObject({ name: 'AbortError' });
   });
 });

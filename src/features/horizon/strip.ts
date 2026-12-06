@@ -75,6 +75,7 @@ export function createHorizonStrip(container: HTMLElement): HorizonStrip {
   container.appendChild(root);
   const ctx = canvas.getContext('2d');
   let sunsetCache: { key: string; text: string } | null = null;
+  let peaksCache: { h: HorizonProfile; pois: readonly Poi[]; peaks: ReturnType<typeof skylinePeaks> } | null = null;
 
   const update = (h: HorizonProfile, heading: number, opts: HorizonStripOptions = {}): void => {
     if (!ctx) return;
@@ -151,7 +152,10 @@ export function createHorizonStrip(container: HTMLElement): HorizonStrip {
     ctx.textAlign = 'center';
     if (opts.pois?.length) {
       let lastRight = -1e9;
-      for (const pk of skylinePeaks(h, opts.pois)) {
+      if (!peaksCache || peaksCache.h !== h || peaksCache.pois !== opts.pois) {
+        peaksCache = { h, pois: opts.pois, peaks: skylinePeaks(h, opts.pois) };
+      }
+      for (const pk of peaksCache.peaks) {
         const x = X(pk.az);
         if (x === null) continue;
         const y = Y(pk.alt);
