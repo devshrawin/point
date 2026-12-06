@@ -93,7 +93,7 @@ function globalPixel(lat: number, lon: number, z: number): { gx: number; gy: num
 export interface TerrainOptions {
   /** Cache budget in tiles (128 KB each). If both are given the smaller budget wins. */
   maxTiles?: number;
-  /** Cache budget in bytes (default 64 tiles = 8 MB). */
+  /** Cache budget in bytes (default, if neither option is given: 64 tiles = 8 MB). */
   maxBytes?: number;
 }
 
@@ -176,7 +176,9 @@ export class Terrain {
     private readonly fetchTile: TileFetcher = fetchTerrariumTile,
     opts: TerrainOptions = {},
   ) {
-    this.maxTiles = Math.max(1, Math.floor(Math.min(opts.maxTiles ?? Infinity, (opts.maxBytes ?? 64 * TILE_BYTES) / TILE_BYTES)));
+    const byBytes = opts.maxBytes === undefined ? undefined : opts.maxBytes / TILE_BYTES;
+    const cap = Math.min(opts.maxTiles ?? Infinity, byBytes ?? Infinity);
+    this.maxTiles = Math.max(1, Math.floor(Number.isFinite(cap) ? cap : 64));
   }
 
   private tileCoords(z: number, gx: number, gy: number): { tx: number; ty: number; px: number; py: number } {

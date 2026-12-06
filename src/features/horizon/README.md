@@ -29,7 +29,7 @@ type from `../ar/pois`. All exports via `index.ts`. Azimuth = degrees clockwise 
 
 ## Integration notes
 1. On fix (or when moved > ~100 m), `computeHorizon({lat, lon, eyeElev: groundElev + 1.6, terrain, onProgress, signal})`;
-   abort the previous run first. The terrain should have maxTiles >= 200. First run fetches ~130 tiles at z11-13.
+   abort the previous run first. Give the terrain room for ~160 tiles (app uses maxBytes 20 MB; tiles are Int16, 128 KB each). First run fetches ~130 tiles at z11-13.
 2. Feed `makeHorizonAlt(h)` to anything taking a `horizonAlt(az)` callback (sky `visibleSunset`, `sunTerrainEvents`).
 3. Overlay: pass the pose AFTER heading offset; strip: pass the corrected heading.
 4. Ground-level eye height should be the DEM elevation at your position + height, otherwise nearby slopes look wrong.
