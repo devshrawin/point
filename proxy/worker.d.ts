@@ -12,3 +12,4 @@ export function createClient(env: Record<string, unknown>): IdentifyClient;
 export const Anthropic: any;
 declare const worker: Worker;
 export default worker;
+export const SYSTEM_PROMPT: string;

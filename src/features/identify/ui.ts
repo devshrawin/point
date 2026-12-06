@@ -159,11 +159,11 @@ export function errorMessage(err: unknown): string {
   if (err instanceof IdentifyError) {
     switch (err.kind) {
       case 'no-proxy':
-        return 'Set the identify proxy URL in Settings first.';
+        return 'Add a Gemini key or proxy in Settings to use Identify';
       case 'rate-limited':
         return `Too many requests. Try again in ${err.retryAfterSec ?? 10} s.`;
       case 'network':
-        return err.message === 'Timed out' ? 'The AI took too long. Try again.' : 'Could not reach the proxy. Check your connection.';
+        return err.message === 'Timed out' ? 'The AI took too long. Try again.' : err.message === 'Could not reach Google' ? 'Could not reach Google. Check your connection.' : 'Could not reach the proxy. Check your connection.';
       case 'capture':
         return err.message || 'Camera is not ready yet.';
       case 'aborted':

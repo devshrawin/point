@@ -170,6 +170,13 @@ const setRange = (page, testId, value) =>
     [testId, value],
   );
 const text = (page, id) => page.locator(`[data-testid="${id}"]`).innerText();
+// Friendly distance readout ("3.0 km away", "about 90 m away") as km/m numbers.
+const distText = (page) => page.evaluate(() => document.querySelector('[data-testid="hud-distance"]').textContent);
+const distWait = (re) => () => re.test(document.querySelector('[data-testid="hud-distance"]').textContent);
+const openDetails = async (page) => {
+  const t = page.locator('[data-testid="hud-details-toggle"]');
+  if ((await t.getAttribute('aria-expanded')) !== 'true') await t.click();
+};
 
 async function openApp(browser, base, scenario, { shot = false, hash = '', settings = null, startShot = null } = {}) {
   const context = await browser.newContext({
@@ -200,9 +207,9 @@ async function openApp(browser, base, scenario, { shot = false, hash = '', setti
 }
 
 // ---------- run ----------
-const server = await createServer({ configFile: './vite.config.ts', server: { port: 5199, strictPort: true, host: '127.0.0.1' }, logLevel: 'warn' });
+const server = await createServer({ configFile: './vite.config.ts', server: { port: Number(process.env.E2E_PORT ?? 5199), strictPort: true, host: '127.0.0.1' }, logLevel: 'warn' });
 await server.listen();
-const base = 'http://127.0.0.1:5199/';
+const base = `http://127.0.0.1:${process.env.E2E_PORT ?? 5199}/`;
 const browser = await playwright.chromium.launch({
   executablePath: CHROMIUM,
   args: [
@@ -227,13 +234,17 @@ try {
     await setRange(page, 'debug-heading', 90);
     await setRange(page, 'debug-pitch', 0);
     // Flat ground gives a curvature-horizon hit at ~4.8 km; wait for the ridge (~3.0 km) instead.
-    await page.waitForFunction(() => /^3\.0\d km(?: \([^)]*\))? · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    await page.waitForFunction(() => /^3\.0 km away$/.test(document.querySelector('[data-testid="hud-distance"]').textContent));
+    // Technical readouts are collapsed by default and the choice is remembered.
+    assert.equal(await page.locator('[data-testid="hud-details"]').isVisible(), false, 'details collapsed by default');
+    await openDetails(page);
     assert.match(await text(page, 'hud-heading'), /^90° E$/);
     assert.match(await text(page, 'hud-pitch'), /^\+0\.0°$/);
-    const target = (await text(page, 'hud-target')).replace(/\s+/g, ' ');
-    const km = /^(\d+\.\d+) km(?: \([^)]*\))? terrain · elev (\d+) m$/.exec(target);
+    const target = `${await distText(page)} · ${await text(page, 'hud-name')} · ${await text(page, 'hud-confidence')}`;
+    const km = /^(\d+\.\d) km away · Hill or mountain · (Pretty sure|Rough guess)$/.exec(target);
     assert.ok(km, `target readout format: ${target}`);
     assert.ok(Math.abs(parseFloat(km[1]) - 3.0) < 0.15, `ridge distance ~3 km, got ${km[1]}`);
+    assert.match(await text(page, 'hud-elev'), /^\d+ m$/, 'ground height in details');
 
     await setRange(page, 'debug-pitch', 2.5);
     await page.waitForFunction(() => document.querySelector('[data-testid="hud-pitch"]').textContent === '+2.5°');
@@ -242,7 +253,7 @@ try {
     // Back to the ridge heading for locking.
     await setRange(page, 'debug-heading', 90);
     await setRange(page, 'debug-pitch', 0);
-    await page.waitForFunction(() => /^3\.\d+ km(?: \([^)]*\))? · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    await page.waitForFunction(() => /^3\.\d km away$/.test(document.querySelector('[data-testid="hud-distance"]').textContent));
 
     assert.equal(await text(page, 'locks-count'), '0');
     await page.locator('[data-testid="lock-button"]').click();
@@ -269,23 +280,25 @@ try {
     const { context, page } = await openApp(browser, base, 'flat');
     await setRange(page, 'debug-heading', 10);
     await setRange(page, 'debug-pitch', -1);
-    await page.waitForFunction(() => /^\d+ m(?: \([^)]*\))? · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
-    const t = (await text(page, 'hud-target')).replace(/\s+/g, ' ');
-    const m = /^(\d+) m(?: \([^)]*\))? terrain/.exec(t);
+    await page.waitForFunction(() => /^about \d+ m away$/.test(document.querySelector('[data-testid="hud-distance"]').textContent));
+    const t = await distText(page);
+    const m = /^about (\d+) m away$/.exec(t);
     assert.ok(m, `flat target format: ${t}`);
     // 1.6 m eye height / tan(1 deg) = 91.7 m
     assert.ok(Math.abs(+m[1] - 92) <= 3, `flat distance ~92 m, got ${m[1]}`);
 
     await setRange(page, 'debug-pitch', 10);
-    await page.waitForFunction(() => /No hit/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    await page.waitForFunction(() => /Too much sky/.test(document.querySelector('[data-testid="hud-status"]').textContent));
+    assert.equal(await page.locator('[data-testid="show-on-map"]').isDisabled(), true, 'no answer, nothing to show on the map');
 
     await page.locator('[data-testid="lock-button"]').click();
     assert.equal(await text(page, 'locks-count'), '0', 'cannot lock the sky');
 
+    await openDetails(page);
     await page.locator('[data-testid="mode-toggle"]').click();
     await setRange(page, 'manual-slider', 500); // ~707 m
-    await page.waitForFunction(() => /^7\d\d m(?: \([^)]*\))? · manual/.test(document.querySelector('[data-testid="hud-target"]').textContent));
-    assert.match((await text(page, 'hud-target')).replace(/\s+/g, ' '), /^7\d\d m manual$/);
+    await page.waitForFunction(() => /^about 7\d\d m away$/.test(document.querySelector('[data-testid="hud-distance"]').textContent));
+    assert.equal(await text(page, 'hud-name'), 'Your distance');
 
     await page.locator('[data-testid="view-toggle"]').click();
     await page.locator('[data-testid="view-toggle"]').click();
@@ -349,12 +362,13 @@ try {
 
     // Tap POI label -> target.
     await pill.click();
-    await page.waitForFunction(() => /· poi · Testhorn/.test(document.querySelector('[data-testid="hud-target"]').textContent));
-    assert.match((await text(page, 'hud-target')).replace(/\s+/g, ' '), /^5\.00 km poi/);
+    await page.waitForFunction(() => /^Testhorn$/.test(document.querySelector('[data-testid="hud-name"]').textContent));
+    assert.match(await distText(page), /^5\.0 km away$/);
+    assert.equal(await text(page, 'hud-confidence'), 'Pretty sure');
     await page.locator('[data-testid="poi-lock"]').click();
     await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '1');
     await page.locator('[data-testid="poi-clear"]').click();
-    await page.waitForFunction(() => !/poi/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    await page.waitForFunction(() => !/Testhorn/.test(document.querySelector('[data-testid="hud-name"]').textContent));
 
     // Pins: Navigate shows the arrow; export downloads GeoJSON.
     await page.locator('[data-testid="locks-button"]').click();
@@ -521,7 +535,7 @@ try {
     await page.screenshot({ path: `${SHOT_DIR}/e2e-gallery.png` });
     await page.locator('.pt-cap-thumb').first().click();
     await page.locator('.pt-cap-full img').waitFor({ state: 'visible' });
-    await page.getByRole('button', { name: 'Show on map' }).click();
+    await page.locator('.pt-cap-sheet').getByRole('button', { name: 'Show on map' }).click();
     assert.equal(await page.locator('.pt-cap-sheet.pt-cap-open').count(), 0, 'gallery closed after Show on map');
 
     // Horizon sheet.
@@ -651,7 +665,7 @@ try {
     };
     const baseline = await clean('main screen');
     assert.ok(baseline.dialogCount >= 5, `dialogs present in DOM (${baseline.dialogCount})`);
-    for (const name of ['Capture snapshot', 'What is that?', 'More tools', 'Lock pin']) {
+    for (const name of ['Show on map', 'Capture snapshot', 'What is that?', 'More tools', 'Save pin']) {
       assert.ok(await page.getByRole('button', { name }).first().isVisible(), `named button: ${name}`);
     }
     assert.equal(await page.locator('[role="group"][aria-label="Labels in view"]').count(), 1, 'AR container labelled');
@@ -660,7 +674,7 @@ try {
 
     // Tap targets: toolbar controls >= 44px.
     const small = await page.evaluate(() =>
-      [...document.querySelectorAll('.toolbar-row .btn, .pt-cap-shutter, .pt-id-btn')].map((b) => [b.getAttribute('aria-label') ?? b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.width < 44 || r.height < 44).map(([n]) => n));
+      [...document.querySelectorAll('.toolbar-row .btn, .pt-cap-shutter, .pt-id-btn, .hc-primary, .disc-toggle')].map((b) => [b.getAttribute('aria-label') ?? b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.width < 44 || r.height < 44).map(([n]) => n));
     assert.deepEqual(small, [], 'toolbar tap targets >= 44px');
 
     // Each sheet: opens as a labelled modal dialog, focus moves in and stays in (Tab trap), Escape closes, focus returns.

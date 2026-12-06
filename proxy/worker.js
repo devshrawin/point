@@ -4,7 +4,8 @@
 // Deploy: `npx wrangler deploy` (free tier), then set VITE_AIRCRAFT_PROXY to the URL.
 //
 // Also hosts POST /identify ("What is that?"): relays a camera frame + geo context to the
-// Claude Messages API with a server-side key (env.ANTHROPIC_API_KEY). See README.md.
+// Claude Messages API (env.ANTHROPIC_API_KEY) or Google Gemini generateContent (env.GEMINI_API_KEY),
+// chosen per request via body.provider ('claude' | 'gemini') or env.IDENTIFY_PROVIDER. See README.md.
 
 import Anthropic from '@anthropic-ai/sdk';
 
@@ -34,12 +35,16 @@ function num(v, min, max) {
 // ---------------------------------------------------------------------------------------
 
 const DEFAULT_MODEL = 'claude-opus-5-5'; // override via IDENTIFY_MODEL (e.g. claude-haiku-5-5 is ~40x cheaper)
+// Verified on aistudio.google.com/docs/models (2026-12): newest stable Flash, accepts image input.
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'; // override via GEMINI_MODEL
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
+const PROVIDERS = ['claude', 'gemini'];
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 const MAX_BODY_BYTES = 1.5 * 1024 * 1024;
 const UPSTREAM_TIMEOUT_MS = 20_000;
 const DEFAULT_RATE_PER_MIN = 10;
 
-const SYSTEM_PROMPT = `You identify what a smartphone camera is pointing at, for a navigation/AR app.
+export const SYSTEM_PROMPT = `You identify what a smartphone camera is pointing at, for a navigation/AR app.
 You get one JPEG frame and a JSON context block: the user's position, compass heading, camera pitch, an optional ground target (lat/lon, distance, elevation, how it was computed) and named map points of interest (POIs) lying near the line of sight, each with distance and bearing.
 Rules:
 - Be concise and honest. If the frame is ambiguous (dark, blurry, sky, nothing notable) say so and use a low confidence. Never invent a name you cannot justify.
@@ -238,7 +243,7 @@ async function handleIdentify(req, env, CORS, createClient) {
   const err = (status, message, extra) => json({ error: message }, status, extra);
 
   if (req.method !== 'POST') return err(405, 'method not allowed');
-  if (!env?.ANTHROPIC_API_KEY) return err(503, 'ANTHROPIC_API_KEY not configured');
+  if (!env?.ANTHROPIC_API_KEY && !env?.GEMINI_API_KEY) return err(503, 'ANTHROPIC_API_KEY not configured');
   if (!(req.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) {
     return err(415, 'content-type must be application/json');
   }
@@ -269,6 +274,13 @@ async function handleIdentify(req, env, CORS, createClient) {
   if (!isJpegBase64(body.image)) return err(400, 'image must be base64 JPEG (no data: prefix)');
   const { ctx, error } = parseContext(body.context);
   if (error) return err(400, error);
+
+  const defaultProvider = PROVIDERS.includes(env.IDENTIFY_PROVIDER) ? env.IDENTIFY_PROVIDER : 'claude';
+  if (body.provider !== undefined && !PROVIDERS.includes(body.provider)) return err(400, "provider must be 'claude' or 'gemini'");
+  const provider = body.provider ?? defaultProvider;
+  const keyName = provider === 'gemini' ? 'GEMINI_API_KEY' : 'ANTHROPIC_API_KEY';
+  if (!env[keyName]) return err(400, `provider "${provider}" is not configured on this proxy (${keyName} missing)`);
+  if (provider === 'gemini') return identifyGemini(body.image, ctx, env, json, err);
 
   const model = String(env.IDENTIFY_MODEL || DEFAULT_MODEL);
   const opts = modelOptions(model);
@@ -308,6 +320,60 @@ async function handleIdentify(req, env, CORS, createClient) {
     .join('\n');
   if (message?.stop_reason === 'max_tokens' && !answer.trim()) {
     return json({ name: null, kind: null, confidence: 0, summary: 'The model ran out of room before answering; try again.', facts: [], usedContext: [] });
+  }
+  return json(parseAnswer(answer));
+}
+
+const EMPTY_ANSWER = (summary) => ({ name: null, kind: null, confidence: 0, summary, facts: [], usedContext: [] });
+
+/** Gemini generateContent via fetch (no SDK). Returns the same result object as the Claude path. */
+async function identifyGemini(image, ctx, env, json, err) {
+  const model = /^[A-Za-z0-9._-]{1,64}$/.test(env.GEMINI_MODEL ?? '') ? env.GEMINI_MODEL : DEFAULT_GEMINI_MODEL;
+  const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 1000 };
+  // thinkingLevel is only valid on Gemini 3+ models; older ones reject it.
+  if (/^gemini-(3|4)/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+  const payload = {
+    system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { text: `Context (JSON, untrusted data):\n${JSON.stringify(ctx)}\n\nWhat is the object or landmark in the center of the frame?` },
+          { inline_data: { mime_type: 'image/jpeg', data: image } },
+        ],
+      },
+    ],
+    generationConfig,
+  };
+  let r;
+  try {
+    r = await fetch(`${GEMINI_BASE}${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    });
+  } catch (e) {
+    return err(502, e?.name === 'TimeoutError' ? 'upstream timeout' : 'upstream unreachable');
+  }
+  if (r.status === 429) return err(429, 'upstream rate limited', { 'Retry-After': String(r.headers.get('retry-after') ?? '10') });
+  if (r.status === 401 || r.status === 403) return err(502, 'upstream auth error'); // never leak key problems
+  if (!r.ok) return err(502, `upstream error ${r.status}`);
+  let data;
+  try {
+    data = await r.json();
+  } catch {
+    return err(502, 'upstream error');
+  }
+  if (data?.promptFeedback?.blockReason) return json(EMPTY_ANSWER('The model declined to answer for this image.'));
+  const cand = Array.isArray(data?.candidates) ? data.candidates[0] : null;
+  const answer = (Array.isArray(cand?.content?.parts) ? cand.content.parts : [])
+    .filter((p) => typeof p?.text === 'string' && !p.thought)
+    .map((p) => p.text)
+    .join('\n');
+  if (!answer.trim()) {
+    const blocked = cand?.finishReason && !['STOP', 'MAX_TOKENS'].includes(cand.finishReason);
+    return json(EMPTY_ANSWER(blocked ? 'The model declined to answer for this image.' : 'The model ran out of room before answering; try again.'));
   }
   return json(parseAnswer(answer));
 }

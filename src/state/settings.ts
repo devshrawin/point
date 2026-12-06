@@ -25,6 +25,10 @@ export interface Settings {
   aircraftProxy: string;
   /** Opt-in AI "What is that?" (sends camera frame + location to your proxy, which calls Anthropic). */
   aiIdentify: boolean;
+  /** AI identify backend: Claude via proxy, Gemini via proxy, or Gemini direct with the user's own key (key is stored outside settings). */
+  identifyProvider: 'claude' | 'gemini' | 'gemini-key';
+  /** Optional Gemini model id override (empty = app default). */
+  geminiModel: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -41,6 +45,8 @@ export const DEFAULT_SETTINGS: Settings = {
   showSkyline: false,
   aircraftProxy: (import.meta.env.VITE_AIRCRAFT_PROXY as string | undefined) ?? '',
   aiIdentify: false,
+  identifyProvider: 'claude',
+  geminiModel: '',
 };
 
 const KEY = 'point.settings.v1';
@@ -77,6 +83,7 @@ export function loadSettings(): Settings {
     if (typeof v !== typeof def) continue; // wrong type: drop
     if (typeof v === 'number' && !Number.isFinite(v)) continue;
     if (k === 'eyeHeightMode' && v !== 'auto' && v !== 'manual') continue;
+    if (k === 'identifyProvider' && v !== 'claude' && v !== 'gemini' && v !== 'gemini-key') continue;
     out[k] = v;
   }
   return out as unknown as Settings;

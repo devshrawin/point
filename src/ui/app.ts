@@ -42,7 +42,7 @@ import { buildStartScreen } from './start';
 import { showFirstRunHint } from './hint';
 import { showCalibration, startCalibrationWatch } from './calibrate';
 import { toast } from './toast';
-import { IdentifyError, buildContext, identifyTarget, createIdentifyButton, createIdentifyCard, errorMessage, type CandidatePoi } from '../features/identify';
+import { IdentifyError, getGeminiKey, buildContext, identifyTarget, createIdentifyButton, createIdentifyCard, errorMessage, type CandidatePoi } from '../features/identify';
 
 type View = 'split' | 'map' | 'camera';
 const VIEWS: View[] = ['split', 'map', 'camera'];
@@ -175,14 +175,13 @@ export function mountApp(root: HTMLElement): void {
   const ar = createArLayer(cameraPane, { filter: (p) => !hidden.has(p.id) });
   const airLayer = createAircraftLayer(cameraPane);
   cameraPane.append(hud.root);
-  createCaptureButton(cameraPane, {
-    style: { right: 'calc(var(--sar) + 12px)', bottom: '128px' },
+  createCaptureButton(hud.fab, {
     onCapture: () => capture(),
   });
 
   // "What is that?" (AI identify): left of the shutter, only while enabled in settings.
   const idWrap = el('div', { class: 'id-wrap hidden', 'data-testid': 'identify-wrap' });
-  cameraPane.append(idWrap);
+  hud.fab.prepend(idWrap);
   let identifyCtl: AbortController | null = null;
   const identifyCard = createIdentifyCard(document.body, {
     getPois: () => pois,
@@ -216,6 +215,9 @@ export function mountApp(root: HTMLElement): void {
       });
       const result = await identifyTarget({
         proxyUrl: settings.aircraftProxy,
+        provider: settings.identifyProvider,
+        geminiKey: settings.identifyProvider === 'gemini-key' ? getGeminiKey() : null,
+        geminiModel: settings.geminiModel,
         video,
         pane: { width: cameraPane.clientWidth, height: cameraPane.clientHeight },
         context,
@@ -244,11 +246,13 @@ export function mountApp(root: HTMLElement): void {
   const airAttrib = el('div', { class: 'air-attrib hidden', 'data-testid': 'air-attrib' }, 'Aircraft data: ', el('a', { href: 'https://adsb.lol', target: '_blank', rel: 'noopener noreferrer' }, 'adsb.lol (ODbL)'), ' / adsb.fi');
   const mapPane = el('div', { class: 'pane pane-map' }, mapEl, recenter, airAttrib);
 
-  const lockBtn = el('button', { class: 'btn primary', 'data-testid': 'lock-button', 'aria-label': 'Lock pin', onclick: () => lock() }, el('span', { 'aria-hidden': 'true' }, '📍'), ' Lock');
-  const modeBtn = el('button', { class: 'btn', 'data-testid': 'mode-toggle', 'aria-label': 'Distance mode: Auto', onclick: toggleMode }, 'Auto');
-  const locksBtn = el('button', { class: 'btn', 'data-testid': 'locks-button', 'aria-haspopup': 'dialog', 'aria-label': `Pins, ${locks.length} saved`, onclick: () => locksSheet.show() }, 'Pins ', el('span', { class: 'badge', 'data-testid': 'locks-count', text: String(locks.length) }));
-  const viewBtn = el('button', { class: 'btn', 'data-testid': 'view-toggle', 'aria-label': `View: ${VIEW_LABEL.split}`, onclick: cycleView }, VIEW_LABEL.split);
-  const moreBtn = el('button', { class: 'btn', 'data-testid': 'more-button', 'aria-label': 'More tools', 'aria-haspopup': 'dialog', onclick: () => moreSheet.show() }, '⋯');
+  const tool = (icon: string, label: HTMLElement | string): Node[] => [el('span', { class: 'tool-icon', 'aria-hidden': 'true' }, icon), typeof label === 'string' ? el('span', { class: 'tool-label' }, label) : label];
+  const lockBtn = el('button', { class: 'btn tool', 'data-testid': 'lock-button', 'aria-label': 'Save pin', onclick: () => lock() }, ...tool('📍', 'Save pin'));
+  const modeBtn = el('button', { class: 'btn small', 'data-testid': 'mode-toggle', 'aria-label': 'Distance mode: Auto', onclick: toggleMode }, 'Auto');
+  const locksBtn = el('button', { class: 'btn tool', 'data-testid': 'locks-button', 'aria-haspopup': 'dialog', 'aria-label': `Pins, ${locks.length} saved`, onclick: () => locksSheet.show() }, ...tool('📌', el('span', { class: 'tool-label' }, 'Pins ', el('span', { class: 'badge', 'data-testid': 'locks-count', text: String(locks.length) }))));
+  const viewLabel = el('span', { class: 'tool-label', text: VIEW_LABEL.split });
+  const viewBtn = el('button', { class: 'btn tool', 'data-testid': 'view-toggle', 'aria-label': `View: ${VIEW_LABEL.split}`, onclick: cycleView }, ...tool('◧', viewLabel));
+  const moreBtn = el('button', { class: 'btn tool', 'data-testid': 'more-button', 'aria-label': 'More tools', 'aria-haspopup': 'dialog', onclick: () => moreSheet.show() }, ...tool('⋯', 'More'));
 
   const manualOut = el('output', { 'data-testid': 'manual-out', text: formatDistance(manualDist) });
   const manualInput = el('input', { type: 'range', min: 0, max: 1000, step: 1, value: Math.round((1000 * Math.log(manualDist / 10)) / Math.log(5000)), 'data-testid': 'manual-slider' });
@@ -258,6 +262,8 @@ export function mountApp(root: HTMLElement): void {
     dirty = true;
   });
   const manualRow = el('label', { class: 'row manual hidden' }, el('span', {}, 'Distance'), manualInput, manualOut);
+  hud.manualSlot.append(manualRow);
+  hud.detailsExtra.append(el('div', { class: 'row' }, el('span', {}, 'Distance mode'), modeBtn));
 
   const debugUi = buildDebugPanel((heading, pitch) => {
     orientation.setManual({ heading, pitch }); // only when the user moves a slider
@@ -266,7 +272,7 @@ export function mountApp(root: HTMLElement): void {
   const debugPanel = debugUi.root;
   debugPanel.classList.add('hidden');
 
-  const toolbar = el('div', { class: 'toolbar', role: 'group', 'aria-label': 'Main controls' }, el('div', { class: 'toolbar-row' }, lockBtn, modeBtn, locksBtn, viewBtn, moreBtn), manualRow, debugPanel);
+  const toolbar = el('div', { class: 'toolbar', role: 'group', 'aria-label': 'Main controls' }, el('div', { class: 'toolbar-row' }, lockBtn, locksBtn, viewBtn, moreBtn), debugPanel);
 
   const rotateOverlay = el('div', { class: 'rotate-overlay hidden', 'data-testid': 'rotate-overlay', role: 'alert' }, el('div', {}, el('div', { class: 'rotate-icon', 'aria-hidden': 'true' }, '⟳'), el('p', {}, 'Rotate your phone to portrait. Point works upright only.')));
 
@@ -393,8 +399,8 @@ export function mountApp(root: HTMLElement): void {
 
   // POI lock/clear buttons live in the HUD readout.
   hud.actions.append(
-    el('button', { class: 'btn small primary', 'data-testid': 'poi-lock', onclick: () => lock() }, el('span', { 'aria-hidden': 'true' }, '📍'), ' Lock as pin'),
-    el('button', { class: 'btn small', 'data-testid': 'poi-clear', onclick: () => clearPoi() }, el('span', { 'aria-hidden': 'true' }, '✕'), ' Clear target'),
+    el('button', { class: 'btn small primary', 'data-testid': 'poi-lock', onclick: () => lock() }, el('span', { 'aria-hidden': 'true' }, '📍'), ' Save as pin'),
+    el('button', { class: 'btn small', 'data-testid': 'poi-clear', onclick: () => clearPoi() }, el('span', { 'aria-hidden': 'true' }, '✕'), ' Clear'),
   );
 
   const main = el('main', { class: 'main view-split hidden', 'data-testid': 'main' }, cameraPane, toolbar, mapPane);
@@ -593,7 +599,7 @@ export function mountApp(root: HTMLElement): void {
   function applyView(): void {
     main.classList.remove(...VIEWS.map((v) => `view-${v}`));
     main.classList.add(`view-${view}`);
-    viewBtn.textContent = VIEW_LABEL[view];
+    viewLabel.textContent = VIEW_LABEL[view];
     viewBtn.setAttribute('aria-label', `View: ${VIEW_LABEL[view]}`);
     requestAnimationFrame(() => map?.resize());
     setTimeout(() => map?.resize(), 250);
@@ -622,6 +628,17 @@ export function mountApp(root: HTMLElement): void {
       applyView();
     }
   }
+  /** "Show on map": frame you and the current target on the map (leaving camera-only view if needed). */
+  function showTargetOnMap(): void {
+    const t = currentTarget();
+    if (!t || t.method === 'none' || !pos) return;
+    if (view === 'camera') {
+      view = 'split';
+      applyView();
+    }
+    map?.fitTo([{ lat: pos.lat, lon: pos.lon }, { lat: t.lat, lon: t.lon }]);
+  }
+  hud.onShowMap = showTargetOnMap;
   function openTri(): void {
     if (view === 'map') {
       view = 'split';
@@ -1113,6 +1130,7 @@ export function mountApp(root: HTMLElement): void {
         });
       }
       t = currentTarget();
+      hud.pois = pois;
       hud.update(cp ? { ...o, pitch: cp.pitch } : o, t, pos !== null);
       hud.actions.classList.toggle('hidden', !poiTarget);
     }

@@ -86,6 +86,8 @@ IDENTIFY_RATE_PER_MIN = "10"               # optional; per-IP, best effort; 0 di
 - Request: `POST /identify`, `Content-Type: application/json`, body <= 1.5 MB:
   `{ "image": "<base64 JPEG, no data: prefix>", "context": { user:{lat,lon}, heading, pitch,
   target:{lat,lon,distanceM,elevationM,method}, pois:[{name,kind,distanceM,bearingDeg}] (max 8), localTime } }`.
+- Optional `"provider": "claude" | "gemini"` in the body picks the model vendor; otherwise `IDENTIFY_PROVIDER`
+  (default `claude`). If that provider's key is not set the worker answers `400` ("provider ... is not configured").
 - Response: `{ name, kind, confidence (0-1), summary, facts[], usedContext[] }`. If the model's
   reply is not valid JSON you get `{ name: null, summary: <text>, ... }`.
 - Errors: `400` bad body/image/context, `403` origin, `413` too large, `415` content-type,
@@ -94,7 +96,24 @@ IDENTIFY_RATE_PER_MIN = "10"               # optional; per-IP, best effort; 0 di
 - The per-IP limiter is an in-memory Map per Worker isolate: a speed bump, not a guarantee.
   For hard limits use Cloudflare Rate Limiting rules.
 
-Model and cost: the worker uses the official `@anthropic-ai/sdk` (`maxRetries: 1`, 20 s timeout).
+### Gemini provider
+
+```bash
+npx wrangler secret put GEMINI_API_KEY         # key from Google AI Studio
+```
+
+Optional vars: `IDENTIFY_PROVIDER = "gemini"` (make it the default), `GEMINI_MODEL` (default
+`gemini-3.8-flash`, the newest stable Flash model with image input per
+https://aistudio.google.com/docs/models; letters, digits, `.`, `_`, `-` only). The worker calls
+`POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` with `fetch`
+(header `x-goog-api-key`, image as `inline_data` image/jpeg, `responseMimeType: application/json`,
+`thinkingLevel: LOW` on Gemini 3+), using the same prompt and the same result parser as Claude. Origin allowlist,
+body cap, per-IP limiter and the 20 s upstream timeout apply identically. Upstream `429` is relayed with
+`Retry-After`; `401/403` become `502 upstream auth error`; safety blocks return a polite null answer.
+Cost: Flash is roughly $0.75 / $3.75 per MTok until 2026-12-31 and $1.50 / $7.50 after (free tier exists); one frame is
+about 1-1.5k input tokens. Check current pricing. Cap spend in Google AI Studio as well.
+
+Model and cost (Claude): the worker uses the official `@anthropic-ai/sdk` (`maxRetries: 1`, 20 s timeout).
 The default model is `claude-opus-5-5` (about $4 / $20 per million input / output tokens). If cost
 matters more than accuracy, set `IDENTIFY_MODEL = "claude-haiku-5-5"`: it is roughly 40x cheaper
 ($0.10 / $0.50 per MTok) and costs a small fraction of a cent per tap (one downscaled image is about

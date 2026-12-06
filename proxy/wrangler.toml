@@ -1,3 +1,13 @@
 name = "point-aircraft-proxy"
 main = "worker.js"
 compatibility_date = "2026-01-01"
+
+# Secrets (never put keys in this file):
+#   npx wrangler secret put ANTHROPIC_API_KEY   # Claude identify provider
+#   npx wrangler secret put GEMINI_API_KEY      # Gemini identify provider
+#   npx wrangler secret put ALLOWED_ORIGINS     # e.g. https://you.github.io (required for /identify)
+# Optional plain vars (uncomment):
+# [vars]
+# IDENTIFY_PROVIDER = "claude"                  # default provider: "claude" | "gemini"
+# GEMINI_MODEL = "gemini-3.8-flash"             # default; any Gemini model id with image input
+# IDENTIFY_MODEL = "claude-haiku-5-5"           # Claude model override

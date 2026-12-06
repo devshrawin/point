@@ -1,0 +1,4 @@
+.id-prov [hidden] { display: none !important; }
+.id-prov select, .id-prov input { font: inherit; max-width: 60%; }
+.id-prov .id-key-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.id-prov .id-key-warn { color: inherit; opacity: 0.85; }

@@ -2,6 +2,8 @@ import { createSunCalibrateButton, moonPath, sunPath, type PathPoint, type UiPos
 import { createHorizonStrip, skylinePeaks, sunriseText, terrainSunrise, type HorizonProfile, type HorizonStrip } from '../features/horizon';
 import type { Poi } from '../features/ar';
 import { formatDistance, el } from './dom';
+import { disclosure } from './disclosure';
+import { createIdentifyProviderSection, identifyHint } from '../features/identify/settingsUi';
 import { heightRow } from './heightRow';
 import type { HeightEstimate } from '../sensors/height';
 import { trapDialog, type DialogHandle } from './a11y';
@@ -68,11 +70,11 @@ function slider(label: string, min: number, max: number, step: number, value: nu
   };
 }
 
-function checkbox(label: string, checked: boolean, onChange: (v: boolean) => void, testId: string): HTMLElement {
+function checkbox(label: string, checked: boolean, onChange: (v: boolean) => void, testId: string, hint?: string): HTMLElement {
   const input = el('input', { type: 'checkbox', checked, 'data-testid': testId });
   input.checked = checked;
   input.addEventListener('change', () => onChange(input.checked));
-  return el('label', { class: 'row check' }, input, el('span', {}, label));
+  return el('label', { class: 'row check' }, input, el('span', {}, label, hint ? el('small', { class: 'row-hint' }, hint) : null));
 }
 
 export interface SettingsHooks {
@@ -92,11 +94,11 @@ export class SettingsSheet extends Sheet {
     const declText = el('p', { class: 'fine' });
     const calText = el('p', { class: 'fine', 'data-testid': 'cal-text' });
     const refresh = () => {
-      declText.textContent = `Current declination: ${declination().toFixed(1)}° (WMM)`;
-      calText.textContent = `Heading offset ${s.headingOffset.toFixed(1)}°, pitch offset ${s.pitchOffset.toFixed(1)}°`;
+      declText.textContent = `Current correction: ${declination().toFixed(1)}° (World Magnetic Model)`;
+      calText.textContent = `Direction nudge ${s.headingOffset.toFixed(1)}°, tilt nudge ${s.pitchOffset.toFixed(1)}°`;
       offset.set(s.headingOffset);
     };
-    const offset = slider('Heading offset', -180, 180, 0.5, s.headingOffset, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°`, (v) => set('headingOffset', v), 'set-offset');
+    const offset = slider('Direction nudge', -180, 180, 0.5, s.headingOffset, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°`, (v) => set('headingOffset', v), 'set-offset');
     this.root.addEventListener('click', refresh);
 
     const wrap = (n: number) => ((((n + 180) % 360) + 360) % 360) - 180;
@@ -119,43 +121,53 @@ export class SettingsSheet extends Sheet {
         this.root.classList.toggle('calibrating', open);
       }, 0),
     );
-    const aircraftNote = el('p', { class: 'fine', 'data-testid': 'air-attrib-note' }, 'Polls every ~10 s. Aircraft data: adsb.lol (ODbL) / adsb.fi');
+    const aircraftNote = el('p', { class: 'fine', 'data-testid': 'air-attrib-note' }, 'Data: adsb.lol (ODbL) / adsb.fi, refreshed about every 10 s.');
 
     const aiNote = el('p', { class: 'fine', 'data-testid': 'ai-note' });
     const aiHint = (): void => {
-      aiNote.textContent = s.aiIdentify && !s.aircraftProxy.trim() ? 'Needs your proxy with ANTHROPIC_API_KEY — see proxy/README.md' : '';
+      aiNote.textContent = identifyHint(s);
       aiNote.hidden = !aiNote.textContent;
     };
     aiHint();
     this.root.addEventListener('change', aiHint);
 
-    this.body.append(
-      el('h3', {}, 'Overlays'),
-      checkbox('Points of interest labels (OSM, uses Overpass)', s.showPois, (v) => set('showPois', v), 'set-pois'),
-      checkbox('Sun & moon overlay', s.showSky, (v) => set('showSky', v), 'set-sky'),
-      checkbox('Skyline overlay (terrain ridge line on camera)', s.showSkyline, (v) => set('showSkyline', v), 'set-skyline'),
-      checkbox('Aircraft labels (ADS-B, uses adsb.lol)', s.showAircraft, (v) => set('showAircraft', v), 'set-aircraft'),
-      aircraftNote,
+    const advanced = el('div', { class: 'adv-body', 'data-testid': 'advanced-settings' },
       el('label', { class: 'row text' },
-        el('span', {}, 'Proxy URL (aircraft & AI)'),
+        el('span', {}, 'Helper address (aircraft & AI)'),
         (() => {
           const i = el('input', { type: 'url', placeholder: 'https://…workers.dev (optional)', value: s.aircraftProxy, 'data-testid': 'set-air-proxy' });
           i.addEventListener('change', () => set('aircraftProxy', i.value.trim()));
           return i;
         })()),
-      el('p', { class: 'fine' }, 'Aircraft needs a proxy — see proxy/README.md'),
-      checkbox('AI identify: "What is that?" button (sends camera frame + location to your proxy → Anthropic)', s.aiIdentify, (v) => { set('aiIdentify', v); aiHint(); }, 'set-ai'),
+      el('p', { class: 'fine' }, 'Aircraft and "What is that?" need your own proxy: see proxy/README.md'),
+      createIdentifyProviderSection(s, set),
       aiNote,
-      checkbox('Check OSM buildings within 2 km (uses Overpass)', s.buildings, (v) => set('buildings', v), 'set-buildings'),
-      el('h3', {}, 'Compass & camera'),
+      checkbox('Look for buildings within 2 km', s.buildings, (v) => set('buildings', v), 'set-buildings', 'Uses OpenStreetMap (Overpass). Lets you aim at a building.'),
+      el('h3', {}, 'Compass fine-tuning'),
       offset.row,
-      calWrap,
       calText,
-      el('button', { class: 'btn', 'data-testid': 'reset-cal', onclick: () => { set('headingOffset', 0); set('pitchOffset', 0); refresh(); } }, 'Reset heading & pitch offsets'),
-      checkbox('Apply magnetic declination (magnetic → true north)', s.useDeclination, (v) => set('useDeclination', v), 'set-decl'),
+      el('button', { class: 'btn', 'data-testid': 'reset-cal', onclick: () => { set('headingOffset', 0); set('pitchOffset', 0); refresh(); } }, 'Reset compass nudges'),
+      checkbox('Correct for true north', s.useDeclination, (v) => set('useDeclination', v), 'set-decl', 'Compasses point to magnetic north; this adjusts to true north.'),
       declText,
+      el('h3', {}, 'Camera'),
+      slider('Camera zoom calibration', 40, 100, 1, s.fov, (v) => `${v}°`, (v) => set('fov', v), 'set-fov').row,
+      el('p', { class: 'fine' }, 'If labels drift sideways when you turn, adjust this until they stay on the right things.'),
+    );
+    const adv = disclosure({ label: 'Advanced', content: advanced, testId: 'advanced-toggle', class: 'adv' });
+
+    this.body.append(
+      el('h3', {}, 'What to show'),
+      checkbox('Place names', s.showPois, (v) => set('showPois', v), 'set-pois', 'Peaks, villages and landmarks on the camera'),
+      checkbox('Sun & moon', s.showSky, (v) => set('showSky', v), 'set-sky'),
+      checkbox('Mountain outline', s.showSkyline, (v) => set('showSkyline', v), 'set-skyline', 'Draws the horizon line from terrain data'),
+      checkbox('Aircraft', s.showAircraft, (v) => set('showAircraft', v), 'set-aircraft', 'Live planes (needs a helper address, see Advanced)'),
+      aircraftNote,
+      checkbox('"What is that?" button', s.aiIdentify, (v) => { set('aiIdentify', v); aiHint(); }, 'set-ai', 'Asks an AI about what you see. Sends a photo and your location to your proxy or to Google (Gemini).'),
+      el('h3', {}, 'You'),
       heightRow(s, hooks.getAutoHeight, set),
-      slider('Camera FOV (horizontal)', 40, 100, 1, s.fov, (v) => `${v}°`, (v) => set('fov', v), 'set-fov').row,
+      el('h3', {}, 'Compass looks off?'),
+      calWrap,
+      adv.root,
     );
     refresh();
   }
@@ -301,7 +313,7 @@ export class HorizonSheet extends Sheet {
   }
 }
 
-/** Secondary toolbar actions that do not fit on a phone-width toolbar. */
+/** Everything that is not on the main row, as big labelled tiles. */
 export class MoreSheet extends Sheet {
   readonly measure: HTMLButtonElement;
   constructor(a: { settings(): void; tri(): void; measure(): void; gallery(): void; horizon(): void }) {
@@ -310,13 +322,14 @@ export class MoreSheet extends Sheet {
       el('button', { class: 'btn menu-item', 'data-testid': testId, onclick: () => { this.hide(); fn(); } },
         el('span', { class: 'menu-icon', 'aria-hidden': 'true', text: icon }),
         el('span', { class: 'menu-text' }, el('strong', {}, title), el('span', { class: 'fine' }, sub)));
-    this.measure = item('more-measure', '📏', 'Measure height', 'Height of an object at the current target distance', a.measure);
+    this.measure = item('more-measure', '📏', 'Measure height', 'How tall is it?', a.measure);
+    this.body.classList.add('menu-grid');
     this.body.append(
-      item('more-tri', '🔺', 'Triangulate', 'Locate a distant target from two viewpoints', a.tri),
+      item('more-tri', '🔺', 'Find by two spots', 'Pin down something far away', a.tri),
       this.measure,
-      item('more-gallery', '🖼', 'Gallery', 'Geotagged snapshots you captured', a.gallery),
-      item('more-horizon', '⛰', 'Horizon & sunset', 'Terrain skyline, sunrise and sunset behind ridges', a.horizon),
-      item('settings-button', '⚙', 'Settings', 'Overlays, compass, sun calibration, eye height', a.settings),
+      item('more-gallery', '🖼', 'Photos', 'Snapshots you took', a.gallery),
+      item('more-horizon', '⛰', 'Horizon & sunset', 'Skyline, sunrise and sunset', a.horizon),
+      item('settings-button', '⚙', 'Settings', 'What to show, compass, more', a.settings),
     );
   }
 }

@@ -263,6 +263,16 @@ export class PointMap {
     this.flyTo(p);
   }
 
+  /** Zooms so all the given points are visible (e.g. you and the target). */
+  fitTo(points: LatLon[]): void {
+    this.whenReady(() => {
+      const b = new LngLatBounds();
+      for (const p of points) b.extend([p.lon, p.lat]);
+      this.setFollowing(false);
+      if (!b.isEmpty()) this.map.fitBounds(b, { padding: 60, maxZoom: 16, duration: 500 });
+    });
+  }
+
   flyTo(p: LatLon): void {
     this.setFollowing(false);
     this.map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(this.map.getZoom(), 14), duration: 500 });

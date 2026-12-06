@@ -1,6 +1,10 @@
 // Client for POST {proxy}/identify: frame capture (object-fit: cover aware) + typed request/errors.
 
 import type { IdentifyContext } from './context';
+import { geminiBody, geminiUrl, parseGeminiResponse } from './shared';
+
+/** 'claude' / 'gemini' go through the proxy; 'gemini-key' calls Google directly with the user's own key. */
+export type IdentifyProvider = 'claude' | 'gemini' | 'gemini-key';
 
 export interface IdentifyResult {
   name: string | null;
@@ -77,6 +81,12 @@ export function identifyUrl(proxyUrl: string): string {
 
 export interface IdentifyOptions {
   proxyUrl: string | null | undefined;
+  /** Default 'claude' (proxy). */
+  provider?: IdentifyProvider;
+  /** Required for provider 'gemini-key'. Only ever sent to generativelanguage.googleapis.com. */
+  geminiKey?: string | null;
+  /** Optional Gemini model id override. */
+  geminiModel?: string | null;
   context: IdentifyContext;
   /** Camera element; used unless `image` is given. */
   video?: HTMLVideoElement;
@@ -129,7 +139,10 @@ function withTimeout(signal: AbortSignal | undefined, ms: number): { signal: Abo
 }
 
 export async function identifyTarget(opts: IdentifyOptions): Promise<IdentifyResult> {
-  if (!opts.proxyUrl?.trim()) throw new IdentifyError('no-proxy', 'No identify proxy URL configured');
+  const direct = opts.provider === 'gemini-key';
+  if (direct ? !opts.geminiKey?.trim() : !opts.proxyUrl?.trim()) {
+    throw new IdentifyError('no-proxy', 'Add a Gemini key or proxy in Settings to use Identify');
+  }
   let image = opts.image;
   if (!image) {
     if (!opts.video) throw new IdentifyError('capture', 'no video element');
@@ -151,20 +164,29 @@ async function request(
   signal: AbortSignal,
   timedOut: () => boolean,
 ): Promise<IdentifyResult> {
+  const direct = opts.provider === 'gemini-key';
   let res: Response;
   try {
-    res = await doFetch(identifyUrl(opts.proxyUrl!), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ image, context: opts.context }),
-      signal,
-    });
+    res = direct
+      ? await doFetch(geminiUrl(opts.geminiModel), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-goog-api-key': opts.geminiKey!.trim() },
+          body: JSON.stringify(geminiBody(image, opts.context, opts.geminiModel)),
+          signal,
+          referrerPolicy: 'no-referrer',
+        })
+      : await doFetch(identifyUrl(opts.proxyUrl!), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ image, context: opts.context, ...(opts.provider === 'gemini' ? { provider: 'gemini' } : {}) }),
+          signal,
+        });
   } catch (e) {
     if (timedOut()) throw new IdentifyError('network', 'Timed out');
     if (opts.signal?.aborted || (e as { name?: string })?.name === 'AbortError') {
       throw new IdentifyError('aborted', 'Request cancelled');
     }
-    throw new IdentifyError('network', 'Could not reach the identify proxy');
+    throw new IdentifyError('network', direct ? 'Could not reach Google' : 'Could not reach the identify proxy');
   }
 
   if (res.status === 429) {
@@ -176,11 +198,17 @@ async function request(
   }
   if (!res.ok) {
     let msg = `Identify failed (${res.status})`;
-    try {
-      const j = (await res.json()) as { error?: unknown };
-      if (typeof j?.error === 'string') msg = j.error;
-    } catch {
-      /* keep default */
+    if (direct) {
+      // Fixed messages: never echo Google's text (it can quote request details).
+      if (res.status === 400 || res.status === 401 || res.status === 403) msg = 'Google rejected the Gemini key or request. Check the key in Settings.';
+      else if (res.status === 404) msg = 'Gemini model not found. Check the model id in Settings.';
+    } else {
+      try {
+        const j = (await res.json()) as { error?: unknown };
+        if (typeof j?.error === 'string') msg = j.error;
+      } catch {
+        /* keep default */
+      }
     }
     throw new IdentifyError('upstream', msg, { status: res.status });
   }
@@ -188,9 +216,9 @@ async function request(
   try {
     json = await res.json();
   } catch {
-    throw new IdentifyError('upstream', 'Invalid response from proxy', { status: res.status });
+    throw new IdentifyError('upstream', direct ? 'Invalid response from Google' : 'Invalid response from proxy', { status: res.status });
   }
-  const result = parseResult(json);
-  if (!result) throw new IdentifyError('upstream', 'Unexpected response from proxy', { status: res.status });
+  const result = direct ? parseGeminiResponse(json) : parseResult(json);
+  if (!result) throw new IdentifyError('upstream', direct ? 'Unexpected response from Google' : 'Unexpected response from proxy', { status: res.status });
   return result;
 }
