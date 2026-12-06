@@ -13,7 +13,43 @@ export interface PoiTarget {
   buildingName?: undefined;
 }
 export type UiTarget = TargetEstimate | PoiTarget;
+import type { Poi } from '../features/ar';
 import { compassPoint, el, formatDistance, signed } from './dom';
+import { disclosure } from './disclosure';
+
+/** Plain-language distance: "2.4 km away", "about 350 m away". */
+export function friendlyDistance(m: number): string {
+  if (m < 1000) return `about ${m < 100 ? Math.max(5, Math.round(m / 5) * 5) : Math.round(m / 10) * 10} m away`;
+  return `${m < 10_000 ? (m / 1000).toFixed(1) : Math.round(m / 1000)} km away`;
+}
+
+/** How sure we are, in words. Wide near/far range or a poor compass means "Rough guess". */
+export function confidenceWords(t: UiTarget, accuracyDeg: number): string {
+  if (t.method === 'poi') return 'Pretty sure';
+  if (t.method === 'manual') return 'Set by you';
+  if (t.method === 'none') return '';
+  const u = t.uncertainty;
+  if (accuracyDeg > 25) return 'Rough guess';
+  if (!u) return 'Pretty sure';
+  if (u.farOpen) return 'Rough guess';
+  return (u.farDist - u.nearDist) / Math.max(1, t.distance) <= 0.25 ? 'Pretty sure' : 'Rough guess';
+}
+
+/** Nearest known place to the target, if one is close enough to be what the user is looking at. */
+export function nearestPoiName(pois: readonly Poi[], lat: number, lon: number, distance: number): string | null {
+  const k = Math.cos((lat * Math.PI) / 180);
+  const limit = Math.max(400, distance * 0.1);
+  let best: string | null = null;
+  let bestD = limit;
+  for (const p of pois) {
+    const d = Math.hypot((p.lat - lat) * 111195, (p.lon - lon) * 111195 * k);
+    if (d < bestD) {
+      bestD = d;
+      best = p.name;
+    }
+  }
+  return best;
+}
 
 /** "2.1–2.9 km" style range; unit is shown only once when both ends share it. */
 function rangeText(a: number, b: number): string {
@@ -57,138 +93,7 @@ function figure8(): SVGSVGElement {
   return svg;
 }
 
-const LABELS: Record<number, string> = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
-
-export class Hud {
-  readonly root: HTMLElement;
-  private readonly tape = el('canvas', { class: 'tape', 'data-testid': 'compass-tape', 'aria-hidden': 'true' });
-  private readonly heading = el('span', { 'data-testid': 'hud-heading', text: '---' });
-  private readonly pitch = el('span', { 'data-testid': 'hud-pitch', text: '---' });
-  private readonly acc = el('span', { 'data-testid': 'hud-acc', text: '---' });
-  private readonly targetMain = el('span', { class: 'tr-main', text: 'Waiting for GPS and compass…' });
-  private readonly targetRange = el('span', { class: 'tr-range' });
-  private readonly targetSub = el('div', { class: 'tr-sub' });
-  /** Visually hidden polite live region for the target readout; written rarely (see announceTarget). */
-  private readonly targetLive = el('div', { class: 'sr-only', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-testid': 'hud-target-live' });
-  /** Visually hidden assertive region for the calibration / frozen-heading banner; written once per condition. */
-  private readonly bannerAlert = el('div', { class: 'sr-only', role: 'alert', 'data-testid': 'hud-alert' });
-  private lastAnnounce = { key: '', dist: NaN, at: -Infinity };
-  private alertKey = '';
-  private readonly target = el('div', { class: 'target-readout', role: 'group', 'aria-label': 'Target', 'data-testid': 'hud-target' },
-    el('div', { class: 'tr-line' }, this.targetMain, this.targetRange),
-    el('span', { class: 'tr-sep', text: ' · ' }),
-    this.targetSub,
-  );
-  /** Row under the readout for contextual buttons (POI lock / clear). */
-  readonly actions = el('div', { class: 'hud-actions hidden', 'data-testid': 'hud-actions' });
-  private readonly bannerText = el('span', { class: 'banner-text' });
-  private readonly bannerFig = figure8();
-  readonly banner = el('div', { class: 'banner hidden', 'data-testid': 'calib-banner' },
-    this.bannerFig,
-    this.bannerText,
-    el('button', { class: 'banner-close', 'aria-label': 'Dismiss', 'data-testid': 'calib-dismiss', onclick: () => { this.bannerDismissed = true; this.banner.classList.add('hidden'); } }, '✕'),
-  );
-  private bannerDismissed = false;
-  fov = 53;
-  /** Last values written to the DOM: skip no-op writes (each textContent write replaces a text node and dirties layout). */
-  private readonly shown = new Map<Node, string>();
-  private lastTape = { heading: NaN, w: 0, h: 0, dpr: 0, fov: 0 };
-  private tapeCtx: CanvasRenderingContext2D | null = null;
-
-  private setText(node: HTMLElement, v: string): void {
-    if (this.shown.get(node) === v) return;
-    this.shown.set(node, v);
-    node.textContent = v;
-  }
-
-  constructor() {
-    this.root = el(
-      'div',
-      { class: 'hud', 'data-testid': 'hud' },
-      this.tape,
-      this.targetLive,
-      this.bannerAlert,
-      this.banner,
-      el('div', { class: 'crosshair' }),
-      el(
-        'div',
-        { class: 'readouts' },
-        el('div', { class: 'chips' },
-          el('span', { class: 'chip' }, 'HDG ', this.heading),
-          el('span', { class: 'chip' }, 'PITCH ', this.pitch),
-          el('span', { class: 'chip' }, 'ACC ', this.acc),
-        ),
-        this.target,
-        this.actions,
-      ),
-    );
-  }
-
-  update(o: OrientationState, t: UiTarget | null, haveFix: boolean): void {
-    this.setText(this.heading, o.heading === null ? '---' : `${Math.round(o.heading)}° ${compassPoint(o.heading)}`);
-    this.setText(this.pitch, o.pitch === null ? '---' : `${signed(o.pitch)}°`);
-    this.setText(this.acc, `±${Math.round(o.accuracyDeg)}°${o.source === 'manual' ? ' (manual)' : ''}`);
-    const d = this.describe(o, t, haveFix);
-    this.setText(this.targetMain, d.main);
-    this.setText(this.targetRange, d.range ? ` ${d.range}` : '');
-    this.setText(this.targetSub, d.sub);
-    const method = t?.method ?? 'waiting';
-    if (this.target.dataset.method !== method) this.target.dataset.method = method;
-    const calib = o.needsCalibration || (o.accuracyDeg > 20 && o.source !== 'manual');
-    const warn = calib
-      ? 'Move phone in a figure-8'
-      : o.pitch !== null && Math.abs(o.pitch) > 80
-        ? `Heading frozen: aim ${o.pitch > 0 ? 'lower' : 'higher'} (phone is nearly vertical)`
-      : '';
-    if (!warn) this.bannerDismissed = false; // re-arm once the condition clears
-    this.setText(this.bannerText, calib ? `Move phone in a figure-8 (compass ±${Math.round(o.accuracyDeg)}°)` : warn);
-    this.bannerFig.classList.toggle('hidden', !calib);
-    this.banner.classList.toggle('hidden', !warn || this.bannerDismissed);
-    this.announceBanner(calib ? 'calib' : warn, !warn || this.bannerDismissed);
-    this.announceTarget(t, d);
-    this.drawTape(o.heading);
-  }
-
-  /** role=alert text is set once when a condition appears (not on every accuracy change) and cleared when it goes. */
-  private announceBanner(key: string, hidden: boolean): void {
-    const k = hidden ? '' : key;
-    if (k === this.alertKey) return;
-    this.alertKey = k;
-    this.bannerAlert.textContent = k === '' ? '' : k === 'calib' ? 'Compass needs calibration. Move your phone in a figure-8.' : k;
-  }
-
-  /** Announce the target only when the method changes or distance moves by more than 5%, at most once per 2 s. */
-  private announceTarget(t: UiTarget | null, d: { main: string; range: string; sub: string }): void {
-    const method = t?.method ?? 'waiting';
-    const key = t?.method === 'poi' ? `poi:${t.name}` : method;
-    const dist = t && t.method !== 'none' ? t.distance : NaN;
-    const a = this.lastAnnounce;
-    const now = performance.now();
-    const methodChanged = key !== a.key;
-    const moved = Number.isFinite(dist) && Number.isFinite(a.dist) && Math.abs(dist - a.dist) > 0.05 * a.dist;
-    if (!methodChanged && !moved) return;
-    if (now - a.at < 2000) return; // retried on the next frame while the condition still holds
-    this.lastAnnounce = { key, dist, at: now };
-    this.targetLive.textContent = `${d.main}${d.range ? ` ${d.range}` : ''}${d.sub ? `, ${d.sub}` : ''}`;
-  }
-
-  private describe(o: OrientationState, t: UiTarget | null, haveFix: boolean): { main: string; range: string; sub: string } {
-    const msg = (main: string) => ({ main, range: '', sub: '' });
-    if (!haveFix) return msg('Waiting for GPS…');
-    if (o.heading === null || o.pitch === null) return msg('Waiting for compass…');
-    if (!t) return msg('Computing…');
-    if (t.method === 'none') return msg('No hit · sky / beyond 50 km');
-    if (t.method === 'poi') return { main: formatDistance(t.distance), range: '', sub: `poi · ${t.name}` };
-    const u = t.uncertainty;
-    let range = '';
-    if (u && (u.farOpen || Math.abs(u.farDist - u.nearDist) > 1)) {
-      range = u.farOpen ? `(${formatDistance(u.nearDist)}+)` : `(${rangeText(u.nearDist, u.farDist)})`;
-    }
-    const parts = [t.method === 'building' && t.buildingName ? `building: ${t.buildingName}` : t.method];
-    if (t.method === 'terrain') parts.push(`elev ${Math.round(t.elevation)} m`);
-    return { main: formatDistance(t.distance), range, sub: parts.join(' · ') };
-  }
-
+@@MID@@
   private drawTape(heading: number | null): void {
     const c = this.tape;
     const dpr = window.devicePixelRatio || 1;

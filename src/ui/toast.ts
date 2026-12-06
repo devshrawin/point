@@ -9,7 +9,7 @@ const MAX_VISIBLE = 2;
 const recent = new Map<string, number>();
 
 /** Short, non-blocking message shown just below the compass tape. Newest replaces oldest (max 2). */
-export function toast(message: string, kind: 'info' | 'error' | 'warn' = 'info', ms = 2500): void {
+export function toast(message: string, kind: 'info' | 'error' | 'warn' = 'info', ms = 2500, action?: { label: string; onClick: () => void }): void {
   if (!root) {
     polite = el('div', { class: 'toast-region', role: 'status', 'aria-live': 'polite' });
     assertive = el('div', { class: 'toast-region', role: 'alert', 'aria-live': 'assertive' });
@@ -24,6 +24,9 @@ export function toast(message: string, kind: 'info' | 'error' | 'warn' = 'info',
   for (const [k, t] of recent) if (now - t >= DEDUPE_MS) recent.delete(k);
   recent.set(message, now);
   const t = el('div', { class: `toast ${kind}`, text: message });
+  if (action) {
+    t.append(el('button', { class: 'toast-action', type: 'button', onclick: () => { action.onClick(); t.remove(); } }, action.label));
+  }
   (kind === 'error' ? assertive : polite)!.append(t);
   const all = root.querySelectorAll('.toast');
   for (let i = 0; i < all.length - MAX_VISIBLE; i++) all[i].remove();

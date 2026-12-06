@@ -3,8 +3,10 @@ export interface Settings {
   headingOffset: number;
   /** Apply magnetic declination (magnetic -> true north). */
   useDeclination: boolean;
-  /** Eye height above ground (m). */
+  /** Eye height above ground (m); used when eyeHeightMode is 'manual' (and as fallback without a GPS height). */
   eyeHeight: number;
+  /** 'auto' estimates height above ground from GPS altitude; 'manual' uses eyeHeight. */
+  eyeHeightMode: 'auto' | 'manual';
   /** Check OSM buildings (Overpass) within ~2 km. */
   buildings: boolean;
   /** Horizontal camera field of view (degrees). */
@@ -29,6 +31,7 @@ export const DEFAULT_SETTINGS: Settings = {
   headingOffset: 0,
   useDeclination: true,
   eyeHeight: 1.6,
+  eyeHeightMode: 'auto',
   buildings: false,
   fov: 53,
   pitchOffset: 0,
@@ -73,6 +76,7 @@ export function loadSettings(): Settings {
     const def = DEFAULT_SETTINGS[k];
     if (typeof v !== typeof def) continue; // wrong type: drop
     if (typeof v === 'number' && !Number.isFinite(v)) continue;
+    if (k === 'eyeHeightMode' && v !== 'auto' && v !== 'manual') continue;
     out[k] = v;
   }
   return out as unknown as Settings;

@@ -183,7 +183,7 @@ async function openApp(browser, base, scenario, { shot = false, hash = '', setti
   const requests = [];
   await routeSynthetic(context, scenario, requests);
   // First-run hint would cover the toolbar; scenario `hint` leaves it enabled.
-  if (scenario !== 'hint') await context.addInitScript(() => localStorage.setItem('point.hint.v1', '1'));
+  if (scenario !== 'hint' && scenario !== 'calib') await context.addInitScript(() => localStorage.setItem('point.hint.v1', '1'));
   if (settings) {
     await context.addInitScript((v) => localStorage.setItem('point.settings.v1', JSON.stringify(v)), settings);
   }
@@ -191,7 +191,7 @@ async function openApp(browser, base, scenario, { shot = false, hash = '', setti
   const errors = [];
   page.on('pageerror', (e) => { errors.push(e.message); if (process.env.E2E_VERBOSE) console.log('PAGEERROR', e.message); });
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-  await page.goto(`${base}?debug=1${hash}`);
+  await page.goto(`${base}?debug=1${scenario === 'calib' ? '' : '&nocal=1'}${hash}`);
   await page.locator('[data-testid="start-screen"]').waitFor();
   if (startShot) await page.screenshot({ path: startShot });
   await page.locator('[data-testid="start-button"]').click();
@@ -430,6 +430,45 @@ try {
     assert.match(item, /46\.51000, 8\.01000/);
     await context.close();
     console.log('ok  share link scenario');
+  }
+  // Scenario 4b: calibration card appears first, completes from figure-8 motion, Skip dismisses it.
+  {
+    const mobile = playwright.devices['iPhone 13'];
+    const context = await browser.newContext({ ...mobile, geolocation: ORIGIN, permissions: ['geolocation', 'camera'] });
+    await routeSynthetic(context, 'flat', []);
+    await context.addInitScript(() => localStorage.setItem('point.hint.v1', '1'));
+    const page = await context.newPage();
+    await page.goto(`${base}?debug=1`);
+    await page.locator('[data-testid="start-button"]').click();
+    const card = page.locator('[data-testid="calibrate"]');
+    await card.waitFor();
+    assert.equal(await card.getAttribute('role'), 'dialog');
+    assert.match(await card.innerText(), /Calibrate your compass/);
+    assert.match(await card.innerText(), /figure-8/);
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${SHOT_DIR}/calib.png` });
+    // Waving: sweep alpha/beta/gamma.
+    await page.evaluate(async () => {
+      for (let i = 0; i < 40; i++) {
+        const t = (i / 40) * Math.PI * 2;
+        window.dispatchEvent(Object.assign(new Event('deviceorientation'), { alpha: (i * 20) % 360, beta: 40 * Math.sin(t), gamma: 40 * Math.sin(2 * t), absolute: false }));
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    });
+    await page.locator('.cal-title', { hasText: 'Compass ready' }).waitFor();
+    await page.locator('[data-testid="cal-next"]:visible').waitFor();
+    await page.screenshot({ path: `${SHOT_DIR}/calib-step2.png` });
+    await page.locator('[data-testid="cal-next"]').click();
+    assert.equal(await card.count(), 0, 'card dismissed after step 2');
+    // Repeat visit: shorter copy; Skip dismisses immediately.
+    await page.reload();
+    await page.locator('[data-testid="start-button"]').click();
+    await card.waitFor();
+    assert.match(await card.innerText(), /Quick compass check/);
+    await page.locator('[data-testid="cal-skip"]').click();
+    assert.equal(await card.count(), 0, 'Skip dismisses card');
+    await context.close();
+    console.log('ok  calibration card scenario');
   }
   // Scenario 5: start screen + first-run hint (shown once).
   {

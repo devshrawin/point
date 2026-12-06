@@ -31,6 +31,7 @@ import { loadLocks, saveLocks, type LockedPin } from '../state/locks';
 import { loadSettings, saveSettings, type Settings } from '../state/settings';
 import { startCamera } from '../sensors/camera';
 import { GeoSensor, type Position } from '../sensors/geo';
+import { HeightTracker, heightToFloor } from '../sensors/height';
 import { OrientationSensor, type OrientationState } from '../sensors/orientation';
 import { buildDebugPanel } from './debug';
 import { effectiveHfov } from './fov';
@@ -39,6 +40,7 @@ import { Hud, type PoiTarget, type UiTarget } from './hud';
 import { HorizonSheet, LocksSheet, MoreSheet, SettingsSheet } from './sheets';
 import { buildStartScreen } from './start';
 import { showFirstRunHint } from './hint';
+import { showCalibration, startCalibrationWatch } from './calibrate';
 import { toast } from './toast';
 import { IdentifyError, buildContext, identifyTarget, createIdentifyButton, createIdentifyCard, errorMessage, type CandidatePoi } from '../features/identify';
 
@@ -91,7 +93,11 @@ export function mountApp(root: HTMLElement): void {
   let mapDirty = true;
   let hfov = settings.fov;
   let prevShowPois = settings.showPois;
-  let prevEyeHeight = settings.eyeHeight;
+  const heightTracker = new HeightTracker(undefined, () => updateAutoHeight());
+  /** Last auto eye height (m) adopted (>2 m hysteresis); null = ground/unknown, fall back to settings.eyeHeight. */
+  let autoHeight: number | null = null;
+  let heightToasted = false;
+  let prevEyeHeight = effectiveEyeHeight();
   let settingsTimer: ReturnType<typeof setTimeout> | undefined;
   let pos: Position | null = null;
   let map: PointMap | null = null;
@@ -272,7 +278,7 @@ export function mountApp(root: HTMLElement): void {
       Object.assign(settings, s);
       scheduleApplySettings();
     },
-    { getSunPose },
+    { getSunPose, getAutoHeight: () => heightTracker.estimate(groundElev) },
   );
   const locksSheet = new LocksSheet(() => locks, {
     onDelete(id) {
@@ -444,7 +450,7 @@ export function mountApp(root: HTMLElement): void {
       groundElev = ground;
       groundAt = here;
     }
-    const eye = { ...here, elev: ground + settings.eyeHeight };
+    const eye = { ...here, elev: ground + effectiveEyeHeight() };
     const cands = pois.filter((p) => p.elev !== undefined).map((p) => ({
       id: p.id,
       lat: p.lat,
@@ -484,7 +490,7 @@ export function mountApp(root: HTMLElement): void {
       const h = await computeHorizon({
         lat: here.lat,
         lon: here.lon,
-        eyeElev: ground + settings.eyeHeight,
+        eyeElev: ground + effectiveEyeHeight(),
         terrain: t,
         signal: ctl.signal,
         onProgress: (f) => horizonListeners.forEach((fn) => fn(f)),
@@ -574,9 +580,9 @@ export function mountApp(root: HTMLElement): void {
     }
     if (settings.showSkyline) void ensureHorizon().catch(() => undefined);
     else if (horizonSheet.root.classList.contains('hidden')) horizonJob?.ctl.abort();
-    const poiChanged = settings.showPois !== prevShowPois || settings.eyeHeight !== prevEyeHeight;
+    const poiChanged = settings.showPois !== prevShowPois || effectiveEyeHeight() !== prevEyeHeight;
     prevShowPois = settings.showPois;
-    prevEyeHeight = settings.eyeHeight;
+    prevEyeHeight = effectiveEyeHeight();
     if (!settings.showPois) ar.update(lastPose ?? ZERO_POSE, { hfovDeg: hfov, width: camW, height: camH }, []);
     else if (poiChanged) void refreshPois(true);
     applyAircraft();
@@ -799,7 +805,30 @@ export function mountApp(root: HTMLElement): void {
     };
   }
 
-  const eyeElev = (): number => (groundElev ?? pos?.altitude ?? 0) + settings.eyeHeight;
+  const eyeElev = (): number => (groundElev ?? pos?.altitude ?? 0) + effectiveEyeHeight();
+
+  /** Single source of the observer's eye height above ground (m): GPS-derived when auto, else the manual setting. */
+  function effectiveEyeHeight(): number {
+    return settings.eyeHeightMode !== 'manual' && autoHeight !== null ? autoHeight : settings.eyeHeight;
+  }
+
+  /** Re-estimate height above ground from collected GPS altitude; adopt only meaningful (>2 m) changes. */
+  function updateAutoHeight(): void {
+    const est = heightTracker.estimate(groundElev);
+    if (est.source !== 'gps' || est.confidence === 'none') return;
+    const next = est.heightM > 3 ? est.heightM : null; // ~ground: use the user's standing eye height
+    if ((next === null) === (autoHeight === null) && (next === null || Math.abs(next - autoHeight!) <= 2)) return;
+    autoHeight = next;
+    estimator.invalidate();
+    dirty = true;
+    if (settings.eyeHeightMode === 'manual') return;
+    prevEyeHeight = effectiveEyeHeight();
+    if (settings.showPois) void refreshPois(true);
+    if (next !== null && next >= 6 && !heightToasted) {
+      heightToasted = true;
+      toast(`Looks like you're up high (~floor ${heightToFloor(next)}). Distances adjusted.`, 'info', 7000, { label: 'Fix', onClick: () => settingsSheet.show() });
+    }
+  }
 
   function updateGround(p: Position): void {
     if (groundBusy || (groundAt && haversine(groundAt, p) < 25)) return;
@@ -812,6 +841,7 @@ export function mountApp(root: HTMLElement): void {
         groundElev = v;
         groundAt = at;
         dirty = true;
+        updateAutoHeight();
         if (changed && pois.length > 0) void computeVisibility();
       })
       .catch(() => undefined)
@@ -843,7 +873,7 @@ export function mountApp(root: HTMLElement): void {
         lon: p.lon,
         elevation: 0,
         uncertainty: null,
-        input: { lat: pos.lat, lon: pos.lon, eyeHeight: settings.eyeHeight, bearing: o.heading, pitch: o.pitch ?? 0 },
+        input: { lat: pos.lat, lon: pos.lon, eyeHeight: effectiveEyeHeight(), bearing: o.heading, pitch: o.pitch ?? 0 },
       };
     }
     return autoResult;
@@ -947,7 +977,13 @@ export function mountApp(root: HTMLElement): void {
     start.classList.add('hidden');
     main.classList.remove('hidden');
     document.body.classList.add('running');
-    showFirstRunHint(document.body, { lock: lockBtn, mode: modeBtn, more: moreBtn });
+    // Calibration is the first thing after Start; the toolbar tour follows it. `?nocal=1` skips both (e2e).
+    if (new URLSearchParams(location.search).get('nocal') === '1') {
+      showFirstRunHint(document.body, { lock: lockBtn, mode: modeBtn, more: moreBtn });
+    } else {
+      void showCalibration(orientation).then(() => showFirstRunHint(document.body, { lock: lockBtn, mode: modeBtn, more: moreBtn }));
+      startCalibrationWatch(orientation);
+    }
     try {
       const m = new PointMap(mapEl);
       map = m;
@@ -990,6 +1026,8 @@ export function mountApp(root: HTMLElement): void {
         declAt = { lat: p.lat, lon: p.lon };
         orientation.setLocation(p.lat, p.lon);
       }
+      heightTracker.add(p.lat, p.lon, p.altitude, p.altitudeAccuracy ?? null);
+      updateAutoHeight();
       updateGround(p);
       void refreshPois();
       dirty = true;
@@ -1067,7 +1105,7 @@ export function mountApp(root: HTMLElement): void {
         estimator.update({
           lat: pos.lat,
           lon: pos.lon,
-          eyeHeight: settings.eyeHeight,
+          eyeHeight: effectiveEyeHeight(),
           bearing: cp.heading,
           pitch: cp.pitch,
           accuracyDeg: o.accuracyDeg,

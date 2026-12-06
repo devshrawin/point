@@ -2,6 +2,8 @@ import { createSunCalibrateButton, moonPath, sunPath, type PathPoint, type UiPos
 import { createHorizonStrip, skylinePeaks, sunriseText, terrainSunrise, type HorizonProfile, type HorizonStrip } from '../features/horizon';
 import type { Poi } from '../features/ar';
 import { formatDistance, el } from './dom';
+import { heightRow } from './heightRow';
+import type { HeightEstimate } from '../sensors/height';
 import { trapDialog, type DialogHandle } from './a11y';
 import type { LockedPin } from '../state/locks';
 import type { Settings } from '../state/settings';
@@ -76,6 +78,8 @@ function checkbox(label: string, checked: boolean, onChange: (v: boolean) => voi
 export interface SettingsHooks {
   /** RAW pose (no user heading/pitch offset) for sun calibration. */
   getSunPose(): UiPose;
+  /** Current auto height estimate (GPS), for the Height row. */
+  getAutoHeight?: () => HeightEstimate;
 }
 
 export class SettingsSheet extends Sheet {
@@ -150,7 +154,7 @@ export class SettingsSheet extends Sheet {
       el('button', { class: 'btn', 'data-testid': 'reset-cal', onclick: () => { set('headingOffset', 0); set('pitchOffset', 0); refresh(); } }, 'Reset heading & pitch offsets'),
       checkbox('Apply magnetic declination (magnetic → true north)', s.useDeclination, (v) => set('useDeclination', v), 'set-decl'),
       declText,
-      slider('Eye height', 0.5, 50, 0.1, s.eyeHeight, (v) => `${v.toFixed(1)} m`, (v) => set('eyeHeight', v), 'set-eye').row,
+      heightRow(s, hooks.getAutoHeight, set),
       slider('Camera FOV (horizontal)', 40, 100, 1, s.fov, (v) => `${v}°`, (v) => set('fov', v), 'set-fov').row,
     );
     refresh();

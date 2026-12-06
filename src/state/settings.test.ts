@@ -36,6 +36,15 @@ describe('settings persistence', () => {
     store[KEY] = JSON.stringify({ fov: 70 });
     expect(loadSettings().fov).toBe(70);
   });
+  it('defaults eyeHeightMode to auto, stores manual sparsely and keeps old eyeHeight', () => {
+    store[KEY] = JSON.stringify({ v: 2, eyeHeight: 4.5 });
+    expect(loadSettings()).toEqual({ ...DEFAULT_SETTINGS, eyeHeight: 4.5, eyeHeightMode: 'auto' });
+    saveSettings({ ...DEFAULT_SETTINGS, eyeHeightMode: 'manual', eyeHeight: 40.5 });
+    expect(JSON.parse(store[KEY]!)).toEqual({ v: 2, eyeHeightMode: 'manual', eyeHeight: 40.5 });
+    expect(loadSettings().eyeHeightMode).toBe('manual');
+    store[KEY] = JSON.stringify({ v: 2, eyeHeightMode: 'sideways' });
+    expect(loadSettings().eyeHeightMode).toBe('auto');
+  });
   it('survives corrupt JSON', () => {
     store[KEY] = '{nope';
     expect(loadSettings()).toEqual(DEFAULT_SETTINGS);

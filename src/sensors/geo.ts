@@ -2,6 +2,8 @@ export interface Position {
   lat: number;
   lon: number;
   altitude: number | null;
+  /** coords.altitudeAccuracy (m), null when unavailable. */
+  altitudeAccuracy?: number | null;
   accuracy: number;
   manual?: boolean;
 }
@@ -16,7 +18,7 @@ export class GeoSensor {
   start(): void {
     if (this.watchId !== null || !('geolocation' in navigator)) return;
     this.watchId = navigator.geolocation.watchPosition(
-      (p) => this.set({ lat: p.coords.latitude, lon: p.coords.longitude, altitude: p.coords.altitude, accuracy: p.coords.accuracy }),
+      (p) => this.set({ lat: p.coords.latitude, lon: p.coords.longitude, altitude: p.coords.altitude, altitudeAccuracy: p.coords.altitudeAccuracy, accuracy: p.coords.accuracy }),
       (e) => this.errorListeners.forEach((fn) => fn(e)),
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 },
     );
