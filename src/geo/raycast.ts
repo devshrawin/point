@@ -90,7 +90,8 @@ async function marchTerrain(
           hiGround = g;
         } else lo = mid;
       }
-      return { distance: hi, elevation: hiGround };
+      // Bilinear sampling smooths steep edges low; the ray is at the true intersection height.
+      return { distance: hi, elevation: Math.max(hiGround, rayHeight(r, hi)) };
     }
     if (d >= maxDist) return null;
     prev = d;

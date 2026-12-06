@@ -54,6 +54,17 @@ describe('estimateTarget on synthetic DEM', () => {
     expect(r.elevation).toBeGreaterThanOrEqual(0); // cliff edge is smoothed by bilinear sampling
   });
 
+  it('steep 500 m wall at 3 km, pitch +3° reports ray height, not the smoothed foot', async () => {
+    const wallStart = destination(origin, 90, 3000);
+    const terrain = new Terrain(syntheticTiles((_lat, lon) => (lon >= wallStart.lon ? 500 : 0)));
+    const r = await estimateTarget({ ...origin, eyeHeight: 1.6, bearing: 90, pitch: 3 }, { terrain });
+    expect(r.method).toBe('terrain');
+    expect(Math.abs(r.distance - 3000)).toBeLessThan(100);
+    const expected = 1.6 + r.distance * Math.tan(toRad(3)) - curvatureDrop(r.distance);
+    expect(expected).toBeGreaterThan(140);
+    expect(Math.abs(r.elevation - expected) / expected).toBeLessThan(0.1);
+  });
+
   it('pitch +10° over flat ground is sky', async () => {
     const r = await estimateTarget({ ...origin, eyeHeight: 1.6, bearing: 0, pitch: 10 }, { terrain: flat() });
     expect(r.method).toBe('none');

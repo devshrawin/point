@@ -10,6 +10,14 @@ export default defineConfig({
   base: './',
   plugins: useSsl ? [basicSsl()] : [],
   server: { host: true, port: 5173 },
-  build: { target: 'es2022', chunkSizeWarningLimit: 1200 },
+  build: {
+    target: 'es2022',
+    chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      output: {
+        manualChunks: (id: string) => (id.includes('node_modules/maplibre-gl') ? 'maplibre' : undefined),
+      },
+    },
+  },
   test: { include: ['src/**/*.test.ts'] },
 });
