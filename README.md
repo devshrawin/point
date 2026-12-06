@@ -1,6 +1,18 @@
 # Point
 
-Point your phone at something far away. Point reads GPS, compass heading and tilt, works out where the line of sight meets the ground (or a building), estimates the distance automatically and shows the target on a map with an uncertainty cone. Phone PWA, no backend.
+Aim your phone at anything. See it on the map. Point reads GPS, compass heading and tilt, works out where your line of sight meets the ground (or a building), estimates the distance automatically and shows the target on a map with an uncertainty cone. Mobile web PWA, vanilla TypeScript, no backend of its own.
+
+## Features
+
+- **Core point-to-map**: camera view with compass tape and crosshair, live heading/pitch/accuracy chips, and a map with your position, the line of sight and the target.
+- **Auto distance**: ray cast against AWS terrain tiles, optionally OSM building footprints (Overpass). Manual-distance mode with a slider is one tap away.
+- **Uncertainty cone**: the ray is re-run at bearing ± compass accuracy and pitch ± 0.5 degrees. The readout shows the distance big with the near/far range, e.g. `2.4 km (2.1–2.9)`, then method and elevation.
+- **AR POI labels**: peaks and landmarks from OpenStreetMap drawn over the camera, hidden when terrain blocks the view. Tap a label to target or pin it.
+- **Sky**: sun and moon paths over the camera, plus sun-based compass calibration and a height-measure tool.
+- **Triangulation**: take bearings from two or more spots to fix a target by intersection (with an error ellipse).
+- **Pins**: lock targets, navigate to them with an arrow and distance, share a link, export GeoJSON or KML.
+- **Aircraft** (optional): live ADS-B traffic as labels and map markers, via a small CORS proxy you deploy yourself.
+- **Helpers**: figure-8 compass calibration banner, one-time first-run hint, short toasts that stay clear of the crosshair.
 
 ## Run
 
@@ -9,9 +21,14 @@ npm i
 npm run dev          # Vite with a self-signed HTTPS cert, listening on the LAN
 ```
 
-Open `https://<LAN-IP>:5173` on your phone and accept the certificate warning. HTTPS is required: browsers block camera, geolocation and motion sensors on plain HTTP (except `localhost`).
+### Dev on a phone over the LAN
 
-Tap **Start** (this gesture is what lets iOS show the motion-permission prompt). On a desktop, or when no compass events arrive within 2 s, a debug panel with heading/pitch sliders appears and tapping the map sets your position. `?debug=1` forces it on.
+1. Put the phone and computer on the same Wi-Fi.
+2. Run `npm run dev` and note the `https://<LAN-IP>:5173` address Vite prints under "Network".
+3. Open that address on the phone and accept the self-signed certificate warning. HTTPS is required: browsers block camera, geolocation and motion sensors on plain HTTP (except `localhost`).
+4. Tap **Start** (this gesture is what lets iOS show the motion-permission prompt).
+
+On a desktop, or when no compass events arrive within 2 s, a debug panel with heading/pitch sliders appears and tapping the map sets your position. `?debug=1` forces it on.
 
 Other scripts:
 
@@ -21,7 +38,7 @@ npm test             # vitest unit tests
 npm run e2e          # Playwright against the dev server, fully offline (synthetic tiles)
 ```
 
-`npm run e2e` uses the `playwright` package and the Chromium found at `/opt/pw-browsers/chromium` (override with `CHROMIUM_PATH`). It never downloads browsers.
+`npm run e2e` uses the `playwright` package and the Chromium found at `/opt/pw-browsers/chromium` (override with `CHROMIUM_PATH`). It never downloads browsers. It also writes 390x844 screenshots (`e2e-*.png`) to the directory set in `e2e/run.mjs`.
 
 ## How it works
 
@@ -34,17 +51,35 @@ npm run e2e          # Playwright against the dev server, fully offline (synthet
 
 Map tiles come from `tile.openstreetmap.org` (attribution shown, no prefetching). Be considerate of the [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/): for anything beyond personal or demo use, switch to your own tile provider in `src/map/map.ts`.
 
-## Limitations
+## Deploy (GitHub Pages)
 
-- **Compass accuracy** is the limit. Phone magnetometers are often off by 5 to 20 degrees; metal, cars and buildings make it worse. Wave the phone in a figure-8 when the banner asks. The heading offset in Settings corrects a constant error. At 5 km, 5 degrees is about 440 m sideways.
-- **Firefox** does not provide absolute orientation, so heading will not work. Use Safari (iOS) or Chrome (Android).
-- On Android, the absolute alpha is relative to magnetic north on most devices but this is not guaranteed; the declination toggle in Settings applies to both platforms.
-- Portrait only; landscape is not handled.
-- Terrain resolution is 20 to 40 m, so cliffs and small features are smoothed; trees and buildings are not in the DEM unless the buildings option is on. Distances are less reliable when you stand in a valley and look at a nearby ridge at a shallow angle.
+`.github/workflows/pages.yml` runs `npm ci`, `npm test`, `npm run build` and deploys `dist/` on every push to `main`. In the repo settings set Pages source to "GitHub Actions". `vite.config.ts` sets `base: './'`, so asset paths are relative and the site works under `/<repo>/`. Any static HTTPS host works the same way.
+
+To enable aircraft in a deployed build, set the proxy URL at build time (`VITE_AIRCRAFT_PROXY`, e.g. as a repository variable exposed to the build step) or let users paste it in Settings.
+
+## Aircraft proxy
+
+Free ADS-B feeds send no CORS headers, so the browser needs a tiny forwarder. See [`proxy/README.md`](proxy/README.md): deploy `proxy/worker.js` as a Cloudflare Worker with `npx wrangler deploy`, then build with `VITE_AIRCRAFT_PROXY=https://<worker>.workers.dev npm run build` or paste the URL under **Settings → Aircraft proxy URL**.
+
+## Data sources and attribution
+
+| Data | Source | Terms |
+| --- | --- | --- |
+| Map tiles | OpenStreetMap (`tile.openstreetmap.org`) | © OpenStreetMap contributors, ODbL; follow the [tile usage policy](https://operations.osmfoundation.org/policies/tiles/) and use your own provider beyond demo use |
+| Elevation | AWS Terrain Tiles (Mapzen terrarium format) | See the [Terrain Tiles docs](https://registry.opendata.aws/terrain-tiles/) for the underlying sources |
+| Buildings, peaks, landmarks | OpenStreetMap via Overpass API | ODbL |
+| Aircraft | adsb.lol (ODbL) / adsb.fi (personal, non-commercial, link back to adsb.fi) | Attribution is shown in-app when aircraft are on |
+
+## Known limitations
+
+- **Compass accuracy** is the limit. Phone magnetometers are often off by 5 to 20 degrees; metal, cars and buildings make it worse. Move the phone in a figure-8 when the banner asks, or calibrate on the sun. At 5 km, 5 degrees is about 440 m sideways.
+- **Firefox on Android** does not provide absolute orientation, so heading will not work. Use Chrome (Android) or Safari (iOS).
+- **iOS landscape** is untested; the app is designed for portrait and asks you to rotate.
+- **Safari privacy mode / canvas noise**: Safari's fingerprinting protection can add noise to canvas reads. Terrarium elevation is decoded from tile pixels, so elevations can be slightly off or fail there; disable the protection for this site if distances look wrong.
+- Terrain resolution is 20 to 40 m, so cliffs and small features are smoothed; trees and buildings are not in the DEM unless the buildings option is on. Distances are less reliable at shallow angles toward a nearby ridge.
 - Needs a network connection for tiles, elevation and Overpass. Failures show as toasts.
-- "Calibrate on sun" is a TODO (button present, disabled).
-- Not verified on real devices in development; sensor code was tested only through unit tests of the math and the debug sliders.
+- Not verified on real devices in development; sensor code was tested through unit tests of the math and the debug sliders.
 
-## Deploy
+## Privacy
 
-`.github/workflows/pages.yml` builds and deploys `dist/` to GitHub Pages on every push to `main` (enable Pages with source "GitHub Actions" in the repo settings). The build uses relative asset paths (`base: './'`), so it works under `/<repo>/`. Any static host with HTTPS works the same way.
+All processing happens on your device. The camera stream is never recorded or uploaded, and there is no Point server or analytics. Your location leaves the device only as coordinates inherent to requests to the services above: map and elevation tile numbers, Overpass area queries for nearby buildings and peaks, and (if aircraft is on) a lat/lon/radius query to your proxy, which forwards it to adsb.lol or adsb.fi. Pins and settings are stored in `localStorage`.

@@ -71,9 +71,11 @@ export class PointMap {
       pitchWithRotate: false,
     });
     this.map.touchZoomRotate.disableRotation();
-    // Compact attribution starts expanded on wide containers; keep it a small collapsed (i) button.
-    container.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
-    container.querySelector('.maplibregl-ctrl-attrib')?.removeAttribute('open');
+    // Compact attribution starts expanded; keep it a small collapsed (i) button (re-collapse after resize/load).
+    const collapse = (): void => container.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
+    collapse();
+    this.map.once('load', collapse);
+    this.map.once('idle', collapse);
     this.map.on('load', () => {
       this.addLayers();
       this.ready = true;

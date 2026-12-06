@@ -105,7 +105,7 @@ export class Hud {
     this.acc.textContent = `±${Math.round(o.accuracyDeg)}°${o.source === 'manual' ? ' (manual)' : ''}`;
     const d = this.describe(o, t, haveFix);
     this.targetMain.textContent = d.main;
-    this.targetRange.textContent = d.range;
+    this.targetRange.textContent = d.range ? ` ${d.range}` : '';
     this.targetSub.textContent = d.sub;
     this.target.dataset.method = t?.method ?? 'waiting';
     const calib = o.needsCalibration || (o.accuracyDeg > 20 && o.source !== 'manual');

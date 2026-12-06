@@ -150,7 +150,7 @@ const setRange = (page, testId, value) =>
   );
 const text = (page, id) => page.locator(`[data-testid="${id}"]`).innerText();
 
-async function openApp(browser, base, scenario, { shot = false, hash = '', settings = null } = {}) {
+async function openApp(browser, base, scenario, { shot = false, hash = '', settings = null, startShot = null } = {}) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 1,
@@ -161,6 +161,8 @@ async function openApp(browser, base, scenario, { shot = false, hash = '', setti
   });
   const requests = [];
   await routeSynthetic(context, scenario, requests);
+  // First-run hint would cover the toolbar; scenario `hint` leaves it enabled.
+  if (scenario !== 'hint') await context.addInitScript(() => localStorage.setItem('point.hint.v1', '1'));
   if (settings) {
     await context.addInitScript((v) => localStorage.setItem('point.settings.v1', JSON.stringify(v)), settings);
   }
@@ -170,6 +172,7 @@ async function openApp(browser, base, scenario, { shot = false, hash = '', setti
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await page.goto(`${base}?debug=1${hash}`);
   await page.locator('[data-testid="start-screen"]').waitFor();
+  if (startShot) await page.screenshot({ path: startShot });
   await page.locator('[data-testid="start-button"]').click();
   await page.locator('[data-testid="hud"]').waitFor();
   return { context, page, errors, requests, shot };
@@ -203,11 +206,11 @@ try {
     await setRange(page, 'debug-heading', 90);
     await setRange(page, 'debug-pitch', 0);
     // Flat ground gives a curvature-horizon hit at ~4.8 km; wait for the ridge (~3.0 km) instead.
-    await page.waitForFunction(() => /^3\.0\d km · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    await page.waitForFunction(() => /^3\.0\d km(?: \([^)]*\))? · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
     assert.match(await text(page, 'hud-heading'), /^90° E$/);
     assert.match(await text(page, 'hud-pitch'), /^\+0\.0°$/);
-    const target = await text(page, 'hud-target');
-    const km = /^(\d+\.\d+) km · terrain · elev (\d+) m$/.exec(target);
+    const target = (await text(page, 'hud-target')).replace(/\s+/g, ' ');
+    const km = /^(\d+\.\d+) km(?: \([^)]*\))? terrain · elev (\d+) m$/.exec(target);
     assert.ok(km, `target readout format: ${target}`);
     assert.ok(Math.abs(parseFloat(km[1]) - 3.0) < 0.15, `ridge distance ~3 km, got ${km[1]}`);
 
@@ -218,7 +221,7 @@ try {
     // Back to the ridge heading for locking.
     await setRange(page, 'debug-heading', 90);
     await setRange(page, 'debug-pitch', 0);
-    await page.waitForFunction(() => /^3\.\d+ km · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    await page.waitForFunction(() => /^3\.\d+ km(?: \([^)]*\))? · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
 
     assert.equal(await text(page, 'locks-count'), '0');
     await page.locator('[data-testid="lock-button"]').click();
@@ -245,9 +248,9 @@ try {
     const { context, page } = await openApp(browser, base, 'flat');
     await setRange(page, 'debug-heading', 10);
     await setRange(page, 'debug-pitch', -1);
-    await page.waitForFunction(() => /^\d+ m · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
-    const t = await text(page, 'hud-target');
-    const m = /^(\d+) m · terrain/.exec(t);
+    await page.waitForFunction(() => /^\d+ m(?: \([^)]*\))? · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    const t = (await text(page, 'hud-target')).replace(/\s+/g, ' ');
+    const m = /^(\d+) m(?: \([^)]*\))? terrain/.exec(t);
     assert.ok(m, `flat target format: ${t}`);
     // 1.6 m eye height / tan(1 deg) = 91.7 m
     assert.ok(Math.abs(+m[1] - 92) <= 3, `flat distance ~92 m, got ${m[1]}`);
@@ -260,8 +263,8 @@ try {
 
     await page.locator('[data-testid="mode-toggle"]').click();
     await setRange(page, 'manual-slider', 500); // ~707 m
-    await page.waitForFunction(() => /^7\d\d m · manual/.test(document.querySelector('[data-testid="hud-target"]').textContent));
-    assert.match(await text(page, 'hud-target'), /^7\d\d m · manual$/);
+    await page.waitForFunction(() => /^7\d\d m(?: \([^)]*\))? · manual/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    assert.match((await text(page, 'hud-target')).replace(/\s+/g, ' '), /^7\d\d m manual$/);
 
     await page.locator('[data-testid="view-toggle"]').click();
     await page.locator('[data-testid="view-toggle"]').click();
@@ -313,6 +316,9 @@ try {
     await plane.waitFor({ state: 'visible', timeout: 15000 });
     assert.match(await text(page, 'air-attrib'), /Aircraft data: adsb\.lol \(ODbL\)/, 'aircraft attribution');
     await page.waitForTimeout(600);
+    for (const r of await page.locator('.pt-air-edge b').evaluateAll((ns) => ns.filter((n) => n.offsetParent).map((n) => n.getBoundingClientRect().toJSON()))) {
+      assert.ok(r.left >= 0 && r.right <= 390, `edge label inside pane: ${JSON.stringify(r)}`);
+    }
     await page.screenshot({ path: `${SHOT_DIR}/e2e-ar.png` });
     await plane.click();
     assert.ok(await page.locator('.pt-air-card', { hasText: 'A320' }).isVisible(), 'aircraft detail card');
@@ -321,7 +327,7 @@ try {
     // Tap POI label -> target.
     await pill.click();
     await page.waitForFunction(() => /· poi · Testhorn/.test(document.querySelector('[data-testid="hud-target"]').textContent));
-    assert.match(await text(page, 'hud-target'), /^5\.00 km · poi/);
+    assert.match((await text(page, 'hud-target')).replace(/\s+/g, ' '), /^5\.00 km poi/);
     await page.locator('[data-testid="poi-lock"]').click();
     await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '1');
     await page.locator('[data-testid="poi-clear"]').click();
@@ -401,6 +407,22 @@ try {
     assert.match(item, /46\.51000, 8\.01000/);
     await context.close();
     console.log('ok  share link scenario');
+  }
+  // Scenario 5: start screen + first-run hint (shown once).
+  {
+    const { context, page } = await openApp(browser, base, 'hint', { startShot: `${SHOT_DIR}/e2e-start.png` });
+    await page.locator('[data-testid="hint"]').waitFor();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${SHOT_DIR}/e2e-hint.png` });
+    await page.locator('[data-testid="hint"]').click();
+    assert.equal(await page.locator('[data-testid="hint"]').count(), 0, 'hint dismissed');
+    await page.reload();
+    await page.locator('[data-testid="start-button"]').click();
+    await page.locator('[data-testid="hud"]').waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('[data-testid="hint"]').count(), 0, 'hint not shown again');
+    await context.close();
+    console.log('ok  start screen + hint scenario');
   }
   console.log('e2e passed; screenshot:', SHOT);
 } catch (e) {
