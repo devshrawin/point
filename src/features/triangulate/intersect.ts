@@ -1,4 +1,4 @@
-import { angleDiff, destination, haversine, bearingTo, toDeg, toRad, norm360 } from '../../geo/math';
+import { EARTH_RADIUS, angleDiff, destination, haversine, bearingTo, toDeg, toRad, norm360 } from '../../geo/math';
 import type { LatLon } from '../../geo/math';
 
 export interface BearingLine extends LatLon {
@@ -153,7 +153,7 @@ export function intersectBearings(a: BearingLine, b: BearingLine): Fix | null {
 export interface ManyFix extends LatLon {
   /** Distance from each sighting to the fix, metres (same order as input). */
   distances: number[];
-  /** Signed perpendicular residual of each line to the fix, metres (+ = fix is right of line). */
+  /** Signed perpendicular residual of each line to the fix, metres (+ = fix is right of the line). */
   residuals: number[];
   rmsResidual: number;
   errorEllipse: ErrorEllipse;
@@ -166,51 +166,61 @@ export interface ManyFix extends LatLon {
  */
 export function intersectMany(sightings: BearingLine[]): ManyFix | null {
   if (sightings.length < 2) return null;
+  const circles = sightings.map((s) => {
+    const c = cross(toVec(s), tangent(s, s.bearing));
+    return scale(c, 1 / len(c));
+  });
+  /** Signed cross-track distance (m, + = right of line) of p from sighting i. */
+  const xt = (i: number, p: LatLon): number => -Math.asin(Math.max(-1, Math.min(1, dot(toVec(p), circles[i])))) * EARTH_RADIUS;
+
   let center: LatLon = {
     lat: sightings.reduce((s, x) => s + x.lat, 0) / sightings.length,
     lon: sightings.reduce((s, x) => s + x.lon, 0) / sightings.length,
   };
-  // Seed from the first valid pair for faster convergence.
-  let ranges = sightings.map(() => 1000);
+  // Seed: front intersection of the first pair that has one.
+  for (let i = 0; i < sightings.length - 1 && center; i++) {
+    const p = rawFront(sightings[i], sightings[i + 1]);
+    if (p) {
+      center = p;
+      break;
+    }
+  }
+  let ranges = sightings.map((s) => Math.max(10, haversine(s, center)));
   let cov: [number, number, number] = [0, 0, 0];
-  for (let iter = 0; iter < 8; iter++) {
-    let a00 = 0, a01 = 0, a11 = 0, r0 = 0, r1 = 0;
+  const H = 1; // finite-difference step, metres
+  for (let iter = 0; iter < 15; iter++) {
+    let a00 = 0, a01 = 0, a11 = 0, g0 = 0, g1 = 0;
     for (let i = 0; i < sightings.length; i++) {
       const s = sightings[i];
-      const o = toEnu(center, s);
-      const th = toRad(s.bearing);
-      const nx = Math.cos(th);
-      const ny = -Math.sin(th);
-      const sigmaM = Math.max(1e-6, toRad(Math.max(s.sigmaDeg, 1e-4)) * Math.max(ranges[i], 10));
+      const r = xt(i, center);
+      const je = (xt(i, fromEnu(center, H, 0)) - xt(i, fromEnu(center, -H, 0))) / (2 * H);
+      const jn = (xt(i, fromEnu(center, 0, H)) - xt(i, fromEnu(center, 0, -H))) / (2 * H);
+      const sigmaM = Math.max(1e-6, toRad(Math.max(s.sigmaDeg, 1e-4)) * ranges[i]);
       const w = 1 / (sigmaM * sigmaM);
-      const c = nx * o.e + ny * o.n;
-      a00 += w * nx * nx;
-      a01 += w * nx * ny;
-      a11 += w * ny * ny;
-      r0 += w * nx * c;
-      r1 += w * ny * c;
+      a00 += w * je * je;
+      a01 += w * je * jn;
+      a11 += w * jn * jn;
+      g0 += w * je * r;
+      g1 += w * jn * r;
     }
     const det = a00 * a11 - a01 * a01;
-    if (!(Math.abs(det) > 1e-30)) return null;
-    const pe = (a11 * r0 - a01 * r1) / det;
-    const pn = (a00 * r1 - a01 * r0) / det;
+    if (!(Math.abs(det) > 1e-30) || !Number.isFinite(det)) return null;
+    const de = -(a11 * g0 - a01 * g1) / det;
+    const dn = -(a00 * g1 - a01 * g0) / det;
     cov = [a11 / det, -a01 / det, a00 / det];
-    const next = fromEnu(center, pe, pn);
-    const moved = Math.hypot(pe, pn);
-    center = next;
-    ranges = sightings.map((s) => haversine(s, center));
-    if (moved < 0.01) break;
+    center = fromEnu(center, de, dn);
+    ranges = sightings.map((s) => Math.max(10, haversine(s, center)));
+    if (Math.hypot(de, dn) < 0.001) break;
   }
   const distances: number[] = [];
   const residuals: number[] = [];
-  for (const s of sightings) {
+  for (let i = 0; i < sightings.length; i++) {
+    const s = sightings[i];
     const d = haversine(s, center);
     if (d > MAX_RANGE_M) return null;
-    const rel = angleDiff(bearingTo(s, center), s.bearing);
-    if (Math.abs(rel) > 90) return null;
+    if (Math.abs(angleDiff(bearingTo(s, center), s.bearing)) > 90) return null;
     distances.push(d);
-    // Perpendicular offset of fix from the line (+ right).
-    residuals.push(-d * Math.sin(toRad(rel)));
+    residuals.push(xt(i, center));
   }
   const rms = Math.sqrt(residuals.reduce((t, r) => t + r * r, 0) / residuals.length);
   return {

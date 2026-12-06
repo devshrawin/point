@@ -1,4 +1,5 @@
-import { Map as MapLibreMap, type GeoJSONSource } from 'maplibre-gl';
+import { Map as MapLibreMap, setWorkerUrl, type GeoJSONSource } from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { destination, type LatLon } from '../geo/math';
 import type { LockedPin } from '../state/locks';
@@ -20,6 +21,9 @@ function arc(o: LatLon, from: number, to: number, dist: number): [number, number
   }
   return pts;
 }
+
+// Bundlers can't discover MapLibre's worker on their own; point it at the packaged file.
+setWorkerUrl(workerUrl);
 
 export interface MapView {
   user: LatLon | null;
