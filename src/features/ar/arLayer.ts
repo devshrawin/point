@@ -5,6 +5,8 @@ import { projectToScreen, type ArCamera, type ArPose } from './project';
 export interface ArLayer {
   update(pose: ArPose, camera: ArCamera, pois: Poi[]): void;
   setOnSelect(cb: ((poi: Poi) => void) | null): void;
+  /** Re-run filter, obstacles and declutter on the next update even if the view has not moved. */
+  invalidate(): void;
   destroy(): void;
 }
 
@@ -186,6 +188,9 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
     },
     setOnSelect(cb) {
       onSelect = cb;
+    },
+    invalidate() {
+      lastKey = '';
     },
     destroy() {
       destroyed = true;

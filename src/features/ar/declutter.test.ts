@@ -36,6 +36,17 @@ describe('declutter', () => {
     expect(hi.top).toBeGreaterThan(lo.top);
     expect(lo.leader).toBe(true);
   });
+  it('keeps labels and their leaders off obstacles', () => {
+    const obstacles = [{ left: 150, top: 200, width: 100, height: 60 }];
+    // Anchor below the obstacle: any label above would need a leader through it, so it is dropped.
+    expect(declutter([{ id: 'under', x: 200, y: 280, width: 80, height: 18, priority: 1 }], { screenWidth: 400, screenHeight: 600, obstacles })).toEqual([]);
+    // Anchor just under the obstacle's bottom edge at the side: lifted clear of it.
+    const out = declutter([{ id: 'side', x: 300, y: 250, width: 80, height: 18, priority: 1 }], { screenWidth: 400, screenHeight: 600, obstacles, lift: 14 });
+    expect(out).toHaveLength(1);
+    const b = out[0];
+    const hit = b.left < 250 && 150 < b.left + b.width && b.top < 260 && 200 < b.top + b.height;
+    expect(hit).toBe(false);
+  });
   it('priority favours big peaks and nearness', () => {
     expect(poiPriority('peak', 10000, 4000)).toBeGreaterThan(poiPriority('peak', 10000, 500));
     expect(poiPriority('peak', 1000, 2000)).toBeGreaterThan(poiPriority('peak', 20000, 2000));

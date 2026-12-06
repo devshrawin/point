@@ -194,7 +194,11 @@ export function mountApp(root: HTMLElement): void {
   cameraPane.append(hud.root);
   hud.onLabel = () => moreSheet.open();
   hud.onClear = () => clearPoi();
-  hud.onAnswer = () => refreshMapCard();
+  hud.onAnswer = () => {
+    refreshMapCard();
+    ar.invalidate(); // the answer's own tag hides, and tags move off the label
+    dirty = true;
+  };
 
   // ---- top bar: pins · facing · more ----
   const pinsBadge = el('span', { class: 'gbadge', 'data-testid': 'locks-count', 'aria-hidden': 'true', text: String(locks.length) });

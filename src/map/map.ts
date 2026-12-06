@@ -48,7 +48,7 @@ export interface TargetLabel {
 const SKY_LINE_M = 5000;
 const BLUE = '#0a84ff';
 /** Pixels of the map hidden under the big card's header and buttons. */
-const CARD_PAD = { top: 104, bottom: 80, left: 24, right: 24 };
+const CARD_PAD = { top: 124, bottom: 80, left: 24, right: 24 };
 const MINI_PAD = { top: 6, bottom: 6, left: 6, right: 6 };
 const MOUNTAIN = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 19.5 9 8.5l3.6 5.6 2.1-3.1 6.8 8.5z" fill="#fff"/></svg>';
 
@@ -336,7 +336,11 @@ export class PointMap {
 
   private pad(extra = 0): { top: number; bottom: number; left: number; right: number } {
     const p = this.detail ? CARD_PAD : MINI_PAD;
-    return { top: p.top + extra, bottom: p.bottom + extra, left: p.left + extra, right: p.right + extra };
+    // Mid-transition the container can still be minimap-sized: shrink the padding so the map always fits.
+    const c = this.map.getContainer();
+    const k = Math.min(1, (c.clientWidth * 0.6) / (p.left + p.right + 2 * extra || 1), (c.clientHeight * 0.6) / (p.top + p.bottom + 2 * extra || 1));
+    const f = (n: number): number => Math.max(0, Math.floor(n * k));
+    return { top: f(p.top + extra), bottom: f(p.bottom + extra), left: f(p.left + extra), right: f(p.right + extra) };
   }
 
   private render(v: MapView, force: boolean): void {

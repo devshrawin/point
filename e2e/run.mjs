@@ -184,11 +184,11 @@ const setRange = (page, testId, value) =>
 const text = (page, id) => page.locator(`[data-testid="${id}"]`).innerText();
 // Friendly distance readout ("3.0 km away", "about 90 m away") as km/m numbers.
 const distText = (page) => page.evaluate(() => document.querySelector('[data-testid="hud-distance"]').textContent);
-const distWait = (re) => () => re.test(document.querySelector('[data-testid="hud-distance"]').textContent);
-const openDetails = async (page) => {
-  const t = page.locator('[data-testid="hud-details-toggle"]');
-  if ((await t.getAttribute('aria-expanded')) !== 'true') await t.click();
-};
+// Technical readouts are hidden on the main screen (they live in the More sheet); read them as text.
+const tc = (page, id) => page.evaluate((i) => document.querySelector(`[data-testid="${i}"]`).textContent, id);
+const labelShown = (page) => page.evaluate(() => !document.querySelector('[data-testid="hud-target"]').classList.contains('hidden'));
+// "3.0 km away" or, when the estimate is rough, "about 3 km away".
+const KM3 = /^(about )?3(\.\d)? km away$/;
 
 async function openApp(browser, base, scenario, { shot = false, hash = '', settings = null, startShot = null } = {}) {
   const context = await browser.newContext({
@@ -246,33 +246,104 @@ try {
     await setRange(page, 'debug-heading', 90);
     await setRange(page, 'debug-pitch', 0);
     // Flat ground gives a curvature-horizon hit at ~4.8 km; wait for the ridge (~3.0 km) instead.
-    await page.waitForFunction(() => /^3\.0 km away$/.test(document.querySelector('[data-testid="hud-distance"]').textContent));
-    // Technical readouts are collapsed by default and the choice is remembered.
-    assert.equal(await page.locator('[data-testid="hud-details"]').isVisible(), false, 'details collapsed by default');
-    await openDetails(page);
-    assert.match(await text(page, 'hud-heading'), /^90° E$/);
-    assert.match(await text(page, 'hud-pitch'), /^\+0\.0°$/);
-    const target = `${await distText(page)} · ${await text(page, 'hud-name')} · ${await text(page, 'hud-confidence')}`;
-    const km = /^(\d+\.\d) km away · Hill or mountain · (Pretty sure|Rough guess)$/.exec(target);
+    await page.waitForFunction((re) => new RegExp(re).test(document.querySelector('[data-testid="hud-distance"]').textContent), KM3.source);
+    // The answer floats over the crosshair as a label; technical readouts are not on the main screen.
+    assert.ok(await page.locator('[data-testid="hud-label"]').isVisible(), 'answer label visible');
+    assert.equal(await page.locator('[data-testid="hud-details"]').isVisible(), false, 'technical readouts hidden');
+    assert.ok(await page.locator('[data-testid="locked-on"]').isVisible(), '"Locked on" capsule when the answer first settles');
+    assert.equal(await tc(page, 'facing'), 'Facing east', 'facing line in words');
+    assert.match(await tc(page, 'hud-heading'), /^90° E$/);
+    assert.match(await tc(page, 'hud-pitch'), /^\+0\.0°$/);
+    const target = `${await distText(page)} · ${await tc(page, 'hud-name')} · ${await tc(page, 'hud-confidence')}`;
+    const km = /^(?:about )?(\d+(?:\.\d)?) km away · Hill or mountain · (Pretty sure|Rough guess)$/.exec(target);
     assert.ok(km, `target readout format: ${target}`);
     assert.ok(Math.abs(parseFloat(km[1]) - 3.0) < 0.15, `ridge distance ~3 km, got ${km[1]}`);
-    assert.match(await text(page, 'hud-elev'), /^\d+ m$/, 'ground height in details');
+    assert.match(await tc(page, 'hud-elev'), /^\d+ m$/, 'ground height in details');
+    assert.match((await page.locator('[data-testid="hud-label"]').getAttribute('aria-label')) ?? '', /^Hill or mountain, (about )?3(\.0)? km away/, 'label accessible name');
+    assert.equal(await page.getByText('Hold steady').count(), 0, 'no "Hold steady" message');
+    // "Locked on" fades after a few seconds.
+    await page.locator('[data-testid="locked-on"]').waitFor({ state: 'hidden', timeout: 6000 });
+
+    // Low-pass: a quick flick away and back (< debounce) must not change the label or show a hint.
+    const flicker = await page.evaluate(async () => {
+      const q = (id) => document.querySelector(`[data-testid="${id}"]`);
+      const seen = new Set([q('hud-name').textContent]);
+      let statusShown = false;
+      const mo = new MutationObserver(() => {
+        seen.add(q('hud-name').textContent);
+        if (!q('hud-status').classList.contains('hidden')) statusShown = true;
+      });
+      mo.observe(q('hud'), { subtree: true, childList: true, characterData: true, attributes: true });
+      const set = (v) => {
+        const e = q('debug-heading');
+        e.value = String(v);
+        e.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      set(200);
+      await new Promise((r) => setTimeout(r, 150));
+      set(90);
+      await new Promise((r) => setTimeout(r, 900));
+      mo.disconnect();
+      return { names: [...seen], statusShown };
+    });
+    assert.deepEqual(flicker.names, ['Hill or mountain'], `label kept through a quick flick: ${flicker.names}`);
+    assert.equal(flicker.statusShown, false, 'no hint capsule during a quick flick');
 
     await setRange(page, 'debug-pitch', 2.5);
     await page.waitForFunction(() => document.querySelector('[data-testid="hud-pitch"]').textContent === '+2.5°');
     await setRange(page, 'debug-heading', 135);
     await page.waitForFunction(() => document.querySelector('[data-testid="hud-heading"]').textContent === '135° SE');
+    await page.waitForFunction(() => document.querySelector('[data-testid="facing"]').textContent === 'Facing southeast');
     // Back to the ridge heading for locking.
     await setRange(page, 'debug-heading', 90);
     await setRange(page, 'debug-pitch', 0);
-    await page.waitForFunction(() => /^3\.\d km away$/.test(document.querySelector('[data-testid="hud-distance"]').textContent));
+    await page.waitForFunction((re) => new RegExp(re).test(document.querySelector('[data-testid="hud-distance"]').textContent), KM3.source);
 
-    assert.equal(await text(page, 'locks-count'), '0');
-    await page.locator('[data-testid="lock-button"]').click();
+    assert.equal(await tc(page, 'locks-count'), '0');
+    assert.equal(await page.locator('[data-testid="locks-count"]').isVisible(), false, 'no badge without pins');
+    await page.locator('[data-testid="shutter"]').click();
     await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '1');
+    await page.locator('.toast', { hasText: 'Pinned Hill or mountain' }).waitFor();
+    assert.ok(await page.locator('[data-testid="locks-count"]').isVisible(), 'pin badge shows the count');
     await page.locator('[data-testid="locks-button"]').click();
     assert.equal(await page.locator('[data-testid="lock-item"]').count(), 1, 'lock listed');
     await page.getByRole('button', { name: 'Done' }).last().click();
+
+    // Tapping the label opens the More sheet with the same answer.
+    await page.locator('[data-testid="hud-label"]').click();
+    await page.locator('[data-testid="more-sheet"]').getByRole('dialog').waitFor({ state: 'visible' });
+    assert.match(await page.locator('[data-testid="more-sheet"]').innerText(), /Hill or mountain/, 'More sheet names the answer');
+    await page.keyboard.press('Escape');
+    await page.locator('[data-testid="more-sheet"]').getByRole('dialog').waitFor({ state: 'hidden' });
+
+    // Minimap grows into the map card: title, distance + direction, Directions link; × closes it.
+    const card = page.locator('[data-testid="map-card"]');
+    assert.equal(await card.isVisible(), false, 'map card closed at start');
+    const miniBox = await page.locator('.mini').boundingBox();
+    assert.ok(miniBox.width >= 56 && miniBox.width <= 70, `minimap ~64px (${miniBox.width})`);
+    await page.locator('[data-testid="minimap"]').click();
+    await card.waitFor({ state: 'visible' });
+    await page.waitForTimeout(700);
+    assert.equal(await page.locator('[data-testid="map-card"] .maplibregl-canvas').count(), 1, 'the one map moved into the card');
+    assert.equal(await page.locator('.maplibregl-canvas').count(), 1, 'still a single map');
+    assert.equal(await tc(page, 'map-title'), 'Hill or mountain');
+    assert.match(await tc(page, 'map-sub'), /^(about )?3\.\d km east$/, 'distance and direction in words');
+    const href = await page.locator('[data-testid="map-directions"]').getAttribute('href');
+    assert.match(href, /^https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=46\.\d+,8\.0\d+$/, `directions link: ${href}`);
+    const cb = await card.boundingBox();
+    assert.ok(cb.height > 844 * 0.4 && cb.y + cb.height <= 844, 'card covers the lower half');
+    assert.ok((await page.locator('[data-testid="hud-label"]').boundingBox()).y > 40, 'label still visible above the card');
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${SHOT_DIR}/e2e-mapcard.png` });
+    await page.locator('[data-testid="map-north"]').click();
+    assert.equal(await page.locator('[data-testid="map-north"]').getAttribute('aria-label'), 'Turn map to face your direction', 'north-up toggle');
+    await page.locator('[data-testid="map-north"]').click();
+    await page.locator('[data-testid="map-save"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '2');
+    await page.locator('[data-testid="map-close"]').click();
+    await card.waitFor({ state: 'hidden' });
+    await page.waitForTimeout(700);
+    assert.equal(await page.locator('.mini .maplibregl-canvas').count(), 1, 'map back in the minimap');
 
     // Screenshot of the main view (let map tiles settle).
     await page.waitForTimeout(1200);
@@ -296,24 +367,30 @@ try {
     const t = await distText(page);
     const m = /^about (\d+) m away$/.exec(t);
     assert.ok(m, `flat target format: ${t}`);
-    // 1.6 m eye height / tan(1 deg) = 91.7 m
-    assert.ok(Math.abs(+m[1] - 92) <= 3, `flat distance ~92 m, got ${m[1]}`);
+    // 1.6 m eye height / tan(1 deg) = 91.7 m. A grazing ray is a rough guess, so the label rounds to 50 m.
+    const rough = await page.locator('[data-testid="hud-label"]').evaluate((e) => e.classList.contains('rough'));
+    assert.ok(Math.abs(+m[1] - 92) <= (rough ? 10 : 3), `flat distance ~92 m, got ${m[1]} (rough ${rough})`);
 
     await setRange(page, 'debug-pitch', 10);
-    await page.waitForFunction(() => /Too much sky/.test(document.querySelector('[data-testid="hud-status"]').textContent));
-    assert.equal(await page.locator('[data-testid="show-on-map"]').isDisabled(), true, 'no answer, nothing to show on the map');
+    await page.waitForFunction(() => /^Tilt down a little$/.test(document.querySelector('[data-testid="hud-status"]').textContent));
+    assert.equal(await labelShown(page), false, 'no answer label while aiming at the sky');
+    assert.ok(await page.locator('[data-testid="hud-status"]').isVisible(), 'hint capsule under the crosshair');
 
-    await page.locator('[data-testid="lock-button"]').click();
-    assert.equal(await text(page, 'locks-count'), '0', 'cannot lock the sky');
+    await page.locator('[data-testid="shutter"]').click();
+    assert.equal(await tc(page, 'locks-count'), '0', 'cannot lock the sky');
 
-    await openDetails(page);
+    // Manual distance lives in the map card.
+    await page.locator('[data-testid="minimap"]').click();
+    await page.locator('[data-testid="map-card"]').waitFor({ state: 'visible' });
     await page.locator('[data-testid="mode-toggle"]').click();
     await setRange(page, 'manual-slider', 500); // ~707 m
     await page.waitForFunction(() => /^about 7\d\d m away$/.test(document.querySelector('[data-testid="hud-distance"]').textContent));
-    assert.equal(await text(page, 'hud-name'), 'Your distance');
-
-    await page.locator('[data-testid="view-toggle"]').click();
-    await page.locator('[data-testid="view-toggle"]').click();
+    assert.equal(await tc(page, 'hud-name'), 'Your distance');
+    await page.waitForFunction(() => document.querySelector('[data-testid="map-title"]').textContent === 'Your distance');
+    // Escape closes the card and gives focus back to the minimap.
+    await page.keyboard.press('Escape');
+    await page.locator('[data-testid="map-card"]').waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'minimap', 'focus back on the minimap');
     await context.close();
     console.log('ok  flat scenario:', t);
   }
@@ -357,12 +434,15 @@ try {
 
     // Aircraft: off by default, label appears after toggling on; attribution shown.
     assert.equal(await page.locator('.pt-air-label').count(), 0, 'no aircraft label by default');
-    assert.equal(await page.locator('[data-testid="air-attrib"]').isVisible(), false, 'attribution hidden when off');
+    assert.ok(await page.evaluate(() => document.querySelector('[data-testid="air-attrib"]').classList.contains('hidden')), 'attribution hidden when off');
     await page.locator('[data-testid="set-aircraft"]').check();
     await closeSheet();
+    // Full-bleed portrait camera: ~26 deg across, so turn towards the plane (bearing 20).
+    await setRange(page, 'debug-heading', 14);
     const plane = page.locator('.pt-air-label', { hasText: 'TST123' });
     await plane.waitFor({ state: 'visible', timeout: 15000 });
-    assert.match(await text(page, 'air-attrib'), /Aircraft data: adsb\.lol \(ODbL\)/, 'aircraft attribution');
+    assert.match(await tc(page, 'air-attrib'), /Aircraft data: adsb\.lol \(ODbL\)/, 'aircraft attribution');
+    assert.ok(!(await page.evaluate(() => document.querySelector('[data-testid="air-attrib"]').classList.contains('hidden'))), 'attribution shown (in the map card)');
     await page.waitForTimeout(600);
     for (const r of await page.locator('.pt-air-edge b').evaluateAll((ns) => ns.filter((n) => n.offsetParent).map((n) => n.getBoundingClientRect().toJSON()))) {
       assert.ok(r.left >= 0 && r.right <= 390, `edge label inside pane: ${JSON.stringify(r)}`);
@@ -371,16 +451,23 @@ try {
     await plane.click();
     assert.ok(await page.locator('.pt-air-card', { hasText: 'A320' }).isVisible(), 'aircraft detail card');
     await page.locator('.pt-air-close').click();
+    await setRange(page, 'debug-heading', 0);
+    await pill.waitFor({ state: 'visible', timeout: 5000 });
 
+    // AR tags are faint text tags: no pill background.
+    assert.equal(await pill.evaluate((e) => getComputedStyle(e).backgroundColor), 'rgba(0, 0, 0, 0)', 'borderless tag');
     // Tap POI label -> target.
     await pill.click();
-    await page.waitForFunction(() => /^Testhorn$/.test(document.querySelector('[data-testid="hud-name"]').textContent));
+    await page.waitForFunction(() => /^Testhorn$/.test(document.querySelector('[data-testid="hud-name"]').textContent) && !document.querySelector('[data-testid="hud-target"]').classList.contains('hidden'));
     assert.match(await distText(page), /^5\.0 km away$/);
-    assert.equal(await text(page, 'hud-confidence'), 'Pretty sure');
-    await page.locator('[data-testid="poi-lock"]').click();
+    assert.equal(await tc(page, 'hud-confidence'), 'Pretty sure');
+    await page.waitForFunction(() => ![...document.querySelectorAll('.pt-ar-pill')].some((e) => /Testhorn/.test(e.textContent)), null, { timeout: 2000 }).catch(() => undefined);
+    assert.equal(await page.locator('.pt-ar-pill', { hasText: 'Testhorn' }).count(), 0, 'the answer is not repeated as a tag');
+    await page.locator('[data-testid="shutter"]').click();
     await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '1');
+    await page.locator('.toast', { hasText: 'Pinned Testhorn' }).waitFor();
     await page.locator('[data-testid="poi-clear"]').click();
-    await page.waitForFunction(() => !/Testhorn/.test(document.querySelector('[data-testid="hud-name"]').textContent));
+    await page.waitForFunction(() => document.querySelector('[data-testid="hud-target"]').classList.contains('hidden') || !/Testhorn/.test(document.querySelector('[data-testid="hud-name"]').textContent));
 
     // Pins: Navigate shows the arrow; export downloads GeoJSON.
     await page.locator('[data-testid="locks-button"]').click();
@@ -409,9 +496,14 @@ try {
     await sheet.waitFor();
     await sheet.getByRole('button', { name: 'Record sighting' }).click();
     await sheet.getByRole('button', { name: 'Record sighting 2' }).waitFor();
+    // Debug: tapping the (big) map sets the position. Open the card from under the sheet.
+    await page.evaluate(() => document.querySelector('[data-testid="minimap"]').click());
+    await page.locator('[data-testid="map-card"]').waitFor({ state: 'visible' });
+    await page.waitForTimeout(700);
     const mb = await page.locator('.maplibregl-canvas').boundingBox();
     const before = await text(page, 'debug-pos');
-    await page.mouse.click(mb.x + mb.width / 2, mb.y + 14);
+    // Heading-up map aimed east: left of the centre line is north of the first sighting line.
+    await page.mouse.click(mb.x + mb.width / 2 - 110, mb.y + 250);
     await page.waitForFunction((b) => document.querySelector('[data-testid="debug-pos"]').textContent !== b, before);
     const [la, lo] = (await text(page, 'debug-pos')).replace('pos: ', '').split(',').map(Number);
     const p2 = { lat: la, lon: lo };
@@ -428,6 +520,7 @@ try {
     assert.ok(Math.abs(got - truth) / truth < 0.15, `triangulated ${got} m vs true ${Math.round(truth)} m`);
     await sheet.getByRole('button', { name: 'Show on map' }).click();
     await page.waitForTimeout(1500);
+    assert.ok(await page.locator('[data-testid="map-card"]').isVisible(), 'triangulation shown in the map card');
     await page.screenshot({ path: `${SHOT_DIR}/e2e-tri.png` });
     await page.locator('[data-testid="more-button"]').click();
     await page.locator('[data-testid="more-tri"]').click();
@@ -532,13 +625,16 @@ try {
       await page.locator(`[data-testid="${id}"]`).click();
     };
 
-    // Capture -> gallery.
-    const shutter = page.locator('.pt-cap-shutter');
-    const sb = await shutter.boundingBox();
-    assert.ok(Math.abs(sb.width - 64) < 1 && Math.abs(sb.height - 64) < 1, 'shutter is 64px');
-    const readout = await page.locator('.target-readout').boundingBox();
-    assert.ok(sb.y + sb.height <= readout.y + 1, 'shutter above the readout');
-    await shutter.click();
+    // Bottom row like iOS Camera: minimap · big shutter · sparkle.
+    const sb = await page.locator('[data-testid="shutter"]').boundingBox();
+    assert.ok(Math.abs(sb.width - 78) < 1 && Math.abs(sb.height - 78) < 1, `shutter is 78px (${sb.width})`);
+    assert.ok(Math.abs(sb.x + sb.width / 2 - 195) < 1, 'shutter centred');
+    assert.ok(sb.y + sb.height <= 844 && sb.y > 844 - 140, 'shutter at the bottom');
+    const mm = await page.locator('.mini').boundingBox();
+    const ask = await page.locator('[data-testid="identify-button"]').boundingBox();
+    assert.ok(mm.x + mm.width < sb.x && ask.x > sb.x + sb.width, 'minimap left, sparkle right of the shutter');
+    // Photo (capture) lives in the More sheet -> gallery.
+    await openMore('more-photo');
     await page.locator('.toast', { hasText: 'Saved to gallery' }).waitFor({ timeout: 10000 });
     await openMore('more-gallery');
     await page.locator('.pt-cap-thumb img').first().waitFor({ state: 'visible', timeout: 5000 });
@@ -549,6 +645,8 @@ try {
     await page.locator('.pt-cap-full img').waitFor({ state: 'visible' });
     await page.locator('.pt-cap-sheet').getByRole('button', { name: 'Show on map' }).click();
     assert.equal(await page.locator('.pt-cap-sheet.pt-cap-open').count(), 0, 'gallery closed after Show on map');
+    await page.locator('[data-testid="map-card"]').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="map-close"]').click();
 
     // Horizon sheet.
     await openMore('more-horizon');
@@ -590,9 +688,9 @@ try {
     const btn = page.locator('[data-testid="identify-button"]');
     assert.ok(await btn.isVisible(), 'identify button visible');
     const bb = await btn.boundingBox();
-    const shutter = await page.locator('.pt-cap-shutter').boundingBox();
-    assert.ok(bb.x + bb.width <= shutter.x, 'identify button left of shutter');
-    assert.ok(Math.abs(bb.height - 56) < 1, 'identify button 56px tall');
+    const shutter = await page.locator('[data-testid="shutter"]').boundingBox();
+    assert.ok(bb.x >= shutter.x + shutter.width, 'identify (sparkle) button right of the shutter');
+    assert.ok(Math.abs(bb.height - 58) < 1 && Math.abs(bb.width - 58) < 1, 'sparkle button 58px round');
     await btn.click();
     await page.locator('.pt-id-consent').waitFor();
     await page.locator('.pt-id-consent .pt-id-primary').click();
@@ -726,22 +824,23 @@ try {
     };
     const baseline = await clean('main screen');
     assert.ok(baseline.dialogCount >= 5, `dialogs present in DOM (${baseline.dialogCount})`);
-    for (const name of ['Show on map', 'Capture snapshot', 'What is that?', 'More tools', 'Save pin']) {
+    for (const name of ['Show on map', 'What is that?', 'More', 'Save pin', 'Saved pins, 0']) {
       assert.ok(await page.getByRole('button', { name }).first().isVisible(), `named button: ${name}`);
     }
     assert.equal(await page.locator('[role="group"][aria-label="Labels in view"]').count(), 1, 'AR container labelled');
     assert.match((await page.locator('.pt-ar-pill', { hasText: 'Testhorn' }).getAttribute('aria-label')) ?? '', /^Testhorn, 5\.\d km, 2500 m$/, 'AR pill accessible name');
     assert.equal(await page.locator('[data-testid="hud-target-live"]').getAttribute('role'), 'status', 'target readout live region');
 
-    // Tap targets: toolbar controls >= 44px.
+    // Tap targets: main-screen controls >= 44px.
     const small = await page.evaluate(() =>
-      [...document.querySelectorAll('.toolbar-row .btn, .pt-cap-shutter, .pt-id-btn, .hc-primary, .hc-details .disc-toggle')].map((b) => [b.getAttribute('aria-label') ?? b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.width < 44 || r.height < 44).map(([n]) => n));
-    assert.deepEqual(small, [], 'toolbar tap targets >= 44px');
+      [...document.querySelectorAll('.topbar button, .bottombar button, .alabel, .aclear')].map((b) => [b.getAttribute('aria-label') ?? b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.width > 0 && (r.width < 44 || r.height < 44)).map(([n]) => n));
+    assert.deepEqual(small, [], 'main-screen tap targets >= 44px');
+    assert.equal(await page.locator('[data-testid="facing"]').getAttribute('aria-hidden'), 'true', 'facing line is decorative (heading is in the More sheet)');
 
     // Each sheet: opens as a labelled modal dialog, focus moves in and stays in (Tab trap), Escape closes, focus returns.
     const sheets = [
       ['settings-button', 'Settings'],
-      ['locks-button', 'Locked pins', true],
+      ['locks-button', 'Saved pins', true],
       ['more-horizon', 'Horizon & sunset'],
       ['more-gallery', 'Captures'],
       ['more-tri', 'Triangulate'],
@@ -772,6 +871,16 @@ try {
       const focusedId = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'));
       assert.equal(focusedId, direct ? id : 'more-button', `${title}: focus restored to opener`);
     }
+
+    // Map card: focus moves to its close button, Escape closes and returns focus to the minimap.
+    await page.locator('[data-testid="minimap"]').click();
+    await page.locator('[data-testid="map-card"]').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'map-close', 'map card: focus on close');
+    await clean('map card');
+    await page.keyboard.press('Escape');
+    await page.locator('[data-testid="map-card"]').waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'minimap', 'map card: focus restored');
+    assert.equal(await page.locator('[data-testid="map-card"]').getAttribute('inert'), '', 'closed map card is inert');
 
     // AI identify: consent dialog (Escape = cancel, focus back to the button) and non-modal result card.
     const idBtn = page.locator('[data-testid="identify-button"]');
@@ -828,9 +937,10 @@ try {
       const { context, page, errors } = await openApp(nogl, base, 'ridge');
       await setRange(page, 'debug-heading', 90);
       await setRange(page, 'debug-pitch', 0);
-      await page.waitForFunction(() => /^3\.\d km away/.test(document.querySelector('[data-testid="hud-distance"]').textContent), null, { timeout: 15000 });
+      await page.waitForFunction(() => /^(about )?3(\.\d)? km away/.test(document.querySelector('[data-testid="hud-distance"]').textContent), null, { timeout: 15000 });
       assert.equal(await page.locator('.maplibregl-canvas').count(), 0, 'no map canvas');
-      await page.locator('[data-testid="view-toggle"]').click(); // camera -> split
+      assert.ok(await page.locator('.mini.no-map').isVisible(), 'minimap shows a map icon instead');
+      await page.locator('[data-testid="minimap"]').click();
       const msg = page.locator('[data-testid="map-unavailable"]');
       await msg.waitFor({ state: 'visible' });
       assert.match(await msg.innerText(), /Map unavailable on this device/);

@@ -55,6 +55,9 @@ export function declutter(labels: LabelInput[], opts: DeclutterOptions): PlacedL
       if (top < 2) break;
       if (top + l.height > opts.screenHeight - 2) continue;
       const box = { left, top, width: l.width, height: l.height };
+      // The leader runs from the anchor up to the label: it must not cross an obstacle either (lifting higher only makes it longer).
+      const stem = { left: l.x - 1, top: top + l.height, width: 2, height: Math.max(0, l.y - top - l.height) };
+      if (opts.obstacles?.some((o) => overlaps(stem, o, 0))) break;
       if (!placed.some((p) => overlaps(box, p, gap)) && !opts.obstacles?.some((o) => overlaps(box, o, gap))) {
         found = { id: l.id, ...box, anchorX: l.x, anchorY: l.y, leader: k > 0 || Math.abs(l.x - (left + l.width / 2)) > 4 };
       }

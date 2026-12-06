@@ -151,7 +151,7 @@ export class Hud {
   private readonly kindIcon = el('span', { class: 'kicon', 'aria-hidden': 'true' });
   private readonly roughDot = el('i', { class: 'rdot', 'aria-hidden': 'true' });
   /** The floating answer: tap for details (More sheet). */
-  readonly label = el('button', { type: 'button', class: 'alabel', 'data-testid': 'hud-label', onclick: () => this.onLabel() },
+  readonly label = el('button', { type: 'button', class: 'alabel', 'data-testid': 'hud-label', 'aria-label': 'Show details', onclick: () => this.onLabel() },
     this.kindIcon,
     el('span', { class: 'atext' },
       el('span', { class: 'aname' }, this.nameText, svg(I_CHEVRON)),

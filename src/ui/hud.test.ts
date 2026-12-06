@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { confidenceWords, friendlyDistance, nearestPoiName, type UiTarget } from './hud';
+import { confidenceWords, directionWord, friendlyDistance, nearestPoiName, roughDistance, shortDistance, type UiTarget } from './hud';
 import type { Poi } from '../features/ar';
 
 describe('friendlyDistance', () => {
@@ -8,6 +8,37 @@ describe('friendlyDistance', () => {
     expect(friendlyDistance(347)).toBe('about 350 m away');
     expect(friendlyDistance(2412)).toBe('2.4 km away');
     expect(friendlyDistance(12_600)).toBe('13 km away');
+  });
+});
+
+describe('roughDistance', () => {
+  it('rounds coarsely and always says about', () => {
+    expect(roughDistance(12_400)).toBe('about 12 km away');
+    expect(roughDistance(3_140)).toBe('about 3 km away');
+    expect(roughDistance(2_700)).toBe('about 2.5 km away');
+    expect(roughDistance(430)).toBe('about 450 m away');
+    expect(roughDistance(3)).toBe('about 10 m away');
+  });
+});
+
+describe('shortDistance', () => {
+  it('is compact for map pills', () => {
+    expect(shortDistance(347)).toBe('350 m');
+    expect(shortDistance(3000)).toBe('3.0 km');
+    expect(shortDistance(12_440)).toBe('12.4 km');
+    expect(shortDistance(134_200)).toBe('134 km');
+  });
+});
+
+describe('directionWord', () => {
+  it('names all 16 points and wraps', () => {
+    expect(directionWord(0)).toBe('north');
+    expect(directionWord(225)).toBe('southwest');
+    expect(directionWord(22.5)).toBe('north-northeast');
+    expect(directionWord(359)).toBe('north');
+    expect(directionWord(-90)).toBe('west');
+    expect(directionWord(101)).toBe('east');
+    expect(directionWord(292.5)).toBe('west-northwest');
   });
 });
 
