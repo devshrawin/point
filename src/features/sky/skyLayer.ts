@@ -1,0 +1,212 @@
+/** Canvas overlay: sun & moon markers, today's sun arc with hour ticks. */
+import type { CameraPose } from '../../sensors/pose';
+import { angleDiff, type LatLon } from '../../geo/math';
+import { moonIllumination, moonPosition, solarDayStartMs, sunPosition } from './astro';
+import { sunPath, type PathPoint } from './path';
+import { makeProjector, type ProjCamera } from './project';
+import { ensureStyle } from './styles';
+
+export type SkyPose = CameraPose & LatLon;
+export type SkyCamera = ProjCamera;
+
+export interface SkyLayer {
+  update(pose: SkyPose, camera: SkyCamera, date: Date): void;
+  setVisible(visible: boolean): void;
+  destroy(): void;
+}
+
+const CSS = `
+.pt-sky-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}
+.pt-sky-canvas[hidden]{display:none}
+`;
+
+interface Tick {
+  hour: number;
+  az: number;
+  alt: number;
+}
+
+interface DayCache {
+  key: string;
+  path: PathPoint[];
+  ticks: Tick[];
+}
+
+function buildDay(date: Date, lat: number, lon: number): DayCache {
+  const path = sunPath(date, lat, lon);
+  const start = solarDayStartMs(date, lon);
+  const ticks: Tick[] = [];
+  const t = new Date(start);
+  t.setMinutes(0, 0, 0);
+  for (let ms = t.getTime(); ms <= start + 86_400_000; ms += 3_600_000) {
+    if (ms < start) continue;
+    const d = new Date(ms);
+    const p = sunPosition(d, lat, lon);
+    if (p.altitude > -1) ticks.push({ hour: d.getHours(), az: p.azimuth, alt: p.altitude });
+  }
+  return { key: '', path, ticks };
+}
+
+export function createSkyLayer(container: HTMLElement): SkyLayer {
+  ensureStyle('pt-sky-style', CSS);
+  const canvas = document.createElement('canvas');
+  canvas.className = 'pt-sky-canvas';
+  container.appendChild(canvas);
+  const ctx = canvas.getContext('2d');
+  let cache: DayCache | null = null;
+
+  const resize = (w: number, h: number): void => {
+    const dpr = window.devicePixelRatio || 1;
+    const pw = Math.round(w * dpr);
+    const ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+
+  function edgeArrow(c: CanvasRenderingContext2D, cam: SkyCamera, pose: SkyPose, az: number, alt: number, color: string): void {
+    const dx = angleDiff(az, pose.heading);
+    const dy = alt - pose.pitch;
+    const ang = Math.atan2(-dy, dx);
+    const cx = cam.width / 2;
+    const cy = cam.height / 2;
+    const m = 18;
+    const s = Math.min((cx - m) / Math.max(1e-6, Math.abs(Math.cos(ang))), (cy - m) / Math.max(1e-6, Math.abs(Math.sin(ang))));
+    const x = cx + Math.cos(ang) * s;
+    const y = cy + Math.sin(ang) * s;
+    c.save();
+    c.translate(x, y);
+    c.rotate(ang);
+    c.fillStyle = color;
+    c.beginPath();
+    c.moveTo(8, 0);
+    c.lineTo(-6, -6);
+    c.lineTo(-6, 6);
+    c.closePath();
+    c.fill();
+    c.restore();
+  }
+
+  function drawMoon(c: CanvasRenderingContext2D, x: number, y: number, fraction: number, waxing: boolean, dim: boolean): void {
+    const r = 11;
+    c.save();
+    c.globalAlpha = dim ? 0.45 : 1;
+    c.translate(x, y);
+    if (!waxing) c.scale(-1, 1);
+    c.fillStyle = 'rgba(40,48,70,0.85)';
+    c.beginPath();
+    c.arc(0, 0, r, 0, Math.PI * 2);
+    c.fill();
+    const k = 1 - 2 * fraction; // terminator offset, right positive
+    c.fillStyle = '#eef2ff';
+    c.beginPath();
+    c.arc(0, 0, r, -Math.PI / 2, Math.PI / 2, false);
+    c.ellipse(0, 0, Math.max(0.01, Math.abs(k) * r), r, 0, Math.PI / 2, -Math.PI / 2, k > 0);
+    c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.8)';
+    c.lineWidth = 1.5;
+    c.beginPath();
+    c.arc(0, 0, r, 0, Math.PI * 2);
+    c.stroke();
+    c.restore();
+  }
+
+  return {
+    update(pose, camera, date) {
+      if (!ctx) return;
+      resize(camera.width, camera.height);
+      ctx.clearRect(0, 0, camera.width, camera.height);
+
+      const key = `${solarDayStartMs(date, pose.lon)}|${pose.lat.toFixed(2)}|${pose.lon.toFixed(2)}`;
+      if (!cache || cache.key !== key) {
+        cache = buildDay(date, pose.lat, pose.lon);
+        cache.key = key;
+      }
+      const proj = makeProjector(pose, camera);
+
+      // Sun arc: split into runs of consecutive in-front points above the horizon.
+      ctx.save();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(255,200,40,0.8)';
+      ctx.setLineDash([6, 5]);
+      let pen = false;
+      ctx.beginPath();
+      for (const pt of cache.path) {
+        const s = pt.alt > -1 ? proj(pt.az, pt.alt) : null;
+        if (!s || !s.inFront || Math.abs(s.x) > 4000 || Math.abs(s.y) > 4000) {
+          pen = false;
+          continue;
+        }
+        if (pen) ctx.lineTo(s.x, s.y);
+        else ctx.moveTo(s.x, s.y);
+        pen = true;
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // Hour ticks.
+      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const t of cache.ticks) {
+        const s = proj(t.az, t.alt);
+        if (!s.onScreen) continue;
+        ctx.fillStyle = 'rgba(255,200,40,0.95)';
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+        const label = String(t.hour).padStart(2, '0');
+        ctx.strokeText(label, s.x, s.y - 12);
+        ctx.fillStyle = '#fff';
+        ctx.fillText(label, s.x, s.y - 12);
+      }
+
+      // Sun marker.
+      const sun = sunPosition(date, pose.lat, pose.lon);
+      const ss = proj(sun.azimuth, sun.altitude);
+      const sunDim = sun.altitude < -0.8;
+      if (ss.onScreen) {
+        ctx.save();
+        ctx.globalAlpha = sunDim ? 0.45 : 1;
+        const g = ctx.createRadialGradient(ss.x, ss.y, 2, ss.x, ss.y, 26);
+        g.addColorStop(0, 'rgba(255,230,90,0.9)');
+        g.addColorStop(1, 'rgba(255,200,40,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(ss.x, ss.y, 26, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffd23c';
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(ss.x, ss.y, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        edgeArrow(ctx, camera, pose, sun.azimuth, sun.altitude, 'rgba(255,210,60,0.9)');
+      }
+
+      // Moon marker.
+      const moon = moonPosition(date, pose.lat, pose.lon);
+      const ms = proj(moon.azimuth, moon.altitude);
+      if (ms.onScreen) {
+        const ill = moonIllumination(date);
+        drawMoon(ctx, ms.x, ms.y, ill.fraction, ill.waxing, moon.altitude < -0.8);
+      } else if (moon.altitude > 0) {
+        edgeArrow(ctx, camera, pose, moon.azimuth, moon.altitude, 'rgba(220,230,255,0.9)');
+      }
+    },
+    setVisible(v) {
+      canvas.hidden = !v;
+    },
+    destroy() {
+      canvas.remove();
+      cache = null;
+    },
+  };
+}
