@@ -41,3 +41,12 @@ describe('filters', () => {
     expect(lowPass(0, 10, 0.25)).toBe(2.5);
   });
 });
+
+describe('headingUnreliable', () => {
+  it('flags near-vertical cameras only', () => {
+    expect(cameraPose(0, 90, 0).headingUnreliable).toBe(false);
+    expect(cameraPose(0, 160, 0).headingUnreliable).toBe(false); // pitch 70
+    expect(cameraPose(0, 175, 0).headingUnreliable).toBe(true); // pitch 85
+    expect(cameraPose(0, 5, 0).headingUnreliable).toBe(true); // pointing down
+  });
+});

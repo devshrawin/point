@@ -1,8 +1,13 @@
+import { fetchWithTimeout } from './terrain';
 import { destination, toRad, type LatLon, EARTH_RADIUS } from './math';
 
 export const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
 const CELL_DEG = 0.01; // ~1.1 km; cache granularity
-const FAILURE_COOLDOWN_MS = 30_000;
+const FAILURE_COOLDOWN_MS = 5_000; // base of exponential backoff
+const MAX_BACKOFF_MS = 120_000;
+const INITIAL_RADIUS_M = 2000;
+const MAX_BUILDINGS_CACHED = 5000;
+const MAX_CELLS_PER_BUILDING = 400;
 
 export interface Building {
   id: number;
@@ -12,24 +17,51 @@ export interface Building {
   name?: string;
 }
 
+export interface OverpassMember {
+  type: string;
+  ref?: number;
+  role?: string;
+  geometry?: { lat: number; lon: number }[];
+}
 export interface OverpassWay {
   type: string;
   id: number;
   tags?: Record<string, string>;
   geometry?: { lat: number; lon: number }[];
+  members?: OverpassMember[];
 }
 export interface OverpassResponse {
   elements: OverpassWay[];
+  /** Set by Overpass when the query was cut short (timeout, out of memory). */
+  remark?: string;
 }
 export type OverpassFetcher = (query: string) => Promise<OverpassResponse>;
 
+/** Error carrying a server-requested delay (Retry-After). */
+export class OverpassError extends Error {
+  constructor(
+    message: string,
+    readonly retryAfterMs?: number,
+  ) {
+    super(message);
+  }
+}
+
+function parseRetryAfter(h: string | null): number | undefined {
+  if (!h) return undefined;
+  const secs = Number(h);
+  if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
+  const t = Date.parse(h);
+  return Number.isFinite(t) ? Math.max(0, t - Date.now()) : undefined;
+}
+
 export const fetchOverpass: OverpassFetcher = async (query) => {
-  const res = await fetch(OVERPASS_URL, {
+  const res = await fetchWithTimeout(OVERPASS_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: 'data=' + encodeURIComponent(query),
   });
-  if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
+  if (!res.ok) throw new OverpassError(`Overpass HTTP ${res.status}`, parseRetryAfter(res.headers.get('Retry-After')));
   return (await res.json()) as OverpassResponse;
 };
 
@@ -41,16 +73,32 @@ export function buildingHeight(tags: Record<string, string> = {}): number {
   return 10;
 }
 
+const validRing = (g: { lat: number; lon: number }[] | undefined): g is { lat: number; lon: number }[] =>
+  !!g && g.length >= 3 && g.every((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon));
+
 export function parseBuildings(resp: OverpassResponse): Building[] {
   const out: Building[] = [];
   for (const el of resp.elements ?? []) {
-    if (el.type !== 'way' || !el.geometry || el.geometry.length < 3) continue;
-    out.push({
-      id: el.id,
-      ring: el.geometry.map((g) => ({ lat: g.lat, lon: g.lon })),
+    const common = {
       height: buildingHeight(el.tags),
       name: el.tags?.['name'] ?? el.tags?.['addr:housename'],
-    });
+    };
+    if (el.type === 'way') {
+      if (!validRing(el.geometry)) continue;
+      out.push({ id: el.id, ring: el.geometry.map((g) => ({ lat: g.lat, lon: g.lon })), ...common });
+    } else if (el.type === 'relation') {
+      // Multipolygon: each outer way becomes its own footprint (inner rings ignored).
+      let idx = 0;
+      for (const m of el.members ?? []) {
+        if (m.type !== 'way' || m.role === 'inner' || !validRing(m.geometry)) continue;
+        idx++;
+        out.push({
+          id: -(el.id * 100 + idx), // negative: never collides with way ids
+          ring: m.geometry.map((g) => ({ lat: g.lat, lon: g.lon })),
+          ...common,
+        });
+      }
+    }
   }
   return out;
 }
@@ -70,53 +118,120 @@ export function corridorCells(origin: LatLon, bearing: number, maxDist: number):
   return [...cells.values()];
 }
 
+const cellOf = (lat: number, lon: number): [number, number] => [Math.floor(lon / CELL_DEG), Math.floor(lat / CELL_DEG)];
+
 /** Loads and caches building footprints per 0.01° cell. */
 export class BuildingStore {
-  private readonly byId = new Map<number, Building>();
+  private readonly byId = new Map<number, Building>(); // insertion order = LRU order
   private readonly cellIds = new Map<string, number[]>();
-  private lastFailure = 0;
+  private nextAllowed = 0;
+  private failures = 0;
+  private inflight: Promise<void> | null = null;
 
   constructor(private readonly fetcher: OverpassFetcher = fetchOverpass) {}
+
+  /** Cells within INITIAL_RADIUS_M of origin. */
+  private initialCells(origin: LatLon): [number, number][] {
+    const dLat = INITIAL_RADIUS_M / 111_195;
+    const dLon = dLat / Math.max(0.1, Math.cos(toRad(origin.lat)));
+    const [x0, y0] = cellOf(origin.lat - dLat, origin.lon - dLon);
+    const [x1, y1] = cellOf(origin.lat + dLat, origin.lon + dLon);
+    const cells: [number, number][] = [];
+    for (let ix = x0; ix <= x1; ix++) for (let iy = y0; iy <= y1; iy++) cells.push([ix, iy]);
+    return cells;
+  }
+
+  private async fetchCells(missing: [number, number][]): Promise<void> {
+    const parts = missing.map(([ix, iy]) => {
+      const s = iy * CELL_DEG;
+      const w = ix * CELL_DEG;
+      const bbox = `(${s.toFixed(5)},${w.toFixed(5)},${(s + CELL_DEG).toFixed(5)},${(w + CELL_DEG).toFixed(5)})`;
+      return `way["building"]${bbox};relation["building"]${bbox};`;
+    });
+    const query = `[out:json][timeout:15];(${parts.join('')});out geom;`;
+    let resp: OverpassResponse;
+    try {
+      resp = await this.fetcher(query);
+      if (resp.remark) throw new OverpassError(`Overpass: ${resp.remark}`);
+    } catch (e) {
+      this.failures++;
+      const backoff = Math.min(MAX_BACKOFF_MS, FAILURE_COOLDOWN_MS * 2 ** (this.failures - 1));
+      const retryAfter = e instanceof OverpassError ? e.retryAfterMs : undefined;
+      this.nextAllowed = Date.now() + Math.min(MAX_BACKOFF_MS, Math.max(backoff, retryAfter ?? 0));
+      throw e;
+    }
+    this.failures = 0;
+    this.nextAllowed = 0;
+    for (const [ix, iy] of missing) this.cellIds.set(cellKey(ix, iy), []);
+    for (const b of parseBuildings(resp)) {
+      this.byId.delete(b.id);
+      this.byId.set(b.id, b);
+      let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+      for (const p of b.ring) {
+        minLat = Math.min(minLat, p.lat);
+        maxLat = Math.max(maxLat, p.lat);
+        minLon = Math.min(minLon, p.lon);
+        maxLon = Math.max(maxLon, p.lon);
+      }
+      const [x0, y0] = cellOf(minLat, minLon);
+      const [x1, y1] = cellOf(maxLat, maxLon);
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) > MAX_CELLS_PER_BUILDING) continue;
+      for (let ix = x0; ix <= x1; ix++) {
+        for (let iy = y0; iy <= y1; iy++) {
+          const ids = this.cellIds.get(cellKey(ix, iy));
+          if (ids && !ids.includes(b.id)) ids.push(b.id);
+        }
+      }
+    }
+    while (this.byId.size > MAX_BUILDINGS_CACHED) {
+      this.byId.delete(this.byId.keys().next().value as number);
+    }
+  }
+
+  private missingCells(origin: LatLon, bearing: number, maxDist: number): [number, number][] {
+    const need = corridorCells(origin, bearing, maxDist);
+    const [ox, oy] = cellOf(origin.lat, origin.lon);
+    if (!this.cellIds.has(cellKey(ox, oy))) need.push(...this.initialCells(origin)); // first need: whole neighbourhood
+    const seen = new Set<string>();
+    return need.filter(([ix, iy]) => {
+      const k = cellKey(ix, iy);
+      if (this.cellIds.has(k) || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
 
   /** Ensure cells along the ray are loaded; returns buildings in those cells. Throws on network error. */
   async load(origin: LatLon, bearing: number, maxDist: number): Promise<Building[]> {
     const cells = corridorCells(origin, bearing, maxDist);
-    const missing = cells.filter(([ix, iy]) => !this.cellIds.has(cellKey(ix, iy)));
+    // Coalesce: wait for any request in flight, then see what is still missing.
+    while (this.inflight) await this.inflight.catch(() => undefined);
+    const missing = this.missingCells(origin, bearing, maxDist);
     if (missing.length > 0) {
-      if (Date.now() - this.lastFailure < FAILURE_COOLDOWN_MS) {
+      if (Date.now() < this.nextAllowed) {
         throw new Error('Building lookup recently failed; retrying shortly');
       }
-      const parts = missing.map(([ix, iy]) => {
-        const s = iy * CELL_DEG;
-        const w = ix * CELL_DEG;
-        return `way["building"](${s.toFixed(5)},${w.toFixed(5)},${(s + CELL_DEG).toFixed(5)},${(w + CELL_DEG).toFixed(5)});`;
-      });
-      const query = `[out:json][timeout:15];(${parts.join('')});out geom;`;
-      let resp: OverpassResponse;
+      const p = this.fetchCells(missing);
+      this.inflight = p.then(
+        () => undefined,
+        () => undefined,
+      );
       try {
-        resp = await this.fetcher(query);
-      } catch (e) {
-        this.lastFailure = Date.now();
-        throw e;
-      }
-      const buildings = parseBuildings(resp);
-      for (const [ix, iy] of missing) this.cellIds.set(cellKey(ix, iy), []);
-      for (const b of buildings) {
-        this.byId.set(b.id, b);
-        for (const p of b.ring) {
-          const key = cellKey(Math.floor(p.lon / CELL_DEG), Math.floor(p.lat / CELL_DEG));
-          const ids = this.cellIds.get(key);
-          if (ids && !ids.includes(b.id)) ids.push(b.id);
-        }
+        await p;
+      } finally {
+        this.inflight = null;
       }
     }
     const seen = new Set<number>();
     const result: Building[] = [];
     for (const [ix, iy] of cells) {
       for (const id of this.cellIds.get(cellKey(ix, iy)) ?? []) {
-        if (!seen.has(id)) {
+        const b = this.byId.get(id);
+        if (b && !seen.has(id)) {
           seen.add(id);
-          result.push(this.byId.get(id)!);
+          result.push(b);
+          this.byId.delete(id); // LRU refresh
+          this.byId.set(id, b);
         }
       }
     }
@@ -127,6 +242,8 @@ export class BuildingStore {
 export interface BuildingHit {
   distance: number;
   building: Building;
+  /** Ray height above local ground at the hit, capped at the building height (m). */
+  heightAboveGround: number;
 }
 
 type XY = { x: number; y: number };
@@ -148,9 +265,9 @@ function pointInRing(pt: XY, ring: XY[]): boolean {
 }
 
 /**
- * Nearest building the ray passes through (or strikes at an edge).
+ * Nearest building the ray strikes: at a wall (ray below the roof where it enters), or on the
+ * roof (ray enters above the roof but descends below the building top before exiting).
  * `rayHeightAt(d)` is the ray height above local ground at horizontal distance d.
- * A hit counts when the ray is below the building roof at the crossing point.
  * Buildings containing the origin are ignored.
  */
 export function firstBuildingHit(
@@ -166,6 +283,7 @@ export function firstBuildingHit(
   for (const b of buildings) {
     const ring = b.ring.map((p) => toLocal(origin, p));
     if (pointInRing({ x: 0, y: 0 }, ring)) continue;
+    const ts: number[] = [];
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i];
       const c = ring[(i + 1) % ring.length];
@@ -175,11 +293,34 @@ export function firstBuildingHit(
       if (Math.abs(denom) < 1e-12) continue; // parallel
       const t = (a.x * ey - a.y * ex) / denom; // distance along ray
       const u = (a.x * dy - a.y * dx) / denom; // position along edge
-      if (t <= 0 || t > maxDist || u < 0 || u > 1) continue;
-      if (best && t >= best.distance) continue;
-      if (rayHeightAt(t) < b.height) best = { distance: t, building: b };
+      if (t <= 0 || t > maxDist || u < 0 || u >= 1) continue;
+      ts.push(t);
+    }
+    if (ts.length === 0) continue;
+    ts.sort((p, q) => p - q);
+    if (ts.length % 2 === 1) ts.push(maxDist); // exits beyond range
+    for (let i = 0; i + 1 < ts.length; i += 2) {
+      const te = ts[i];
+      if (best && te >= best.distance) break;
+      const hEntry = rayHeightAt(te);
+      let d: number | null = null;
+      let h = hEntry;
+      if (hEntry < b.height) {
+        d = te; // wall hit
+      } else {
+        const tx = ts[i + 1];
+        const hExit = rayHeightAt(tx);
+        if (hExit < b.height) {
+          // Roof hit where the ray crosses the building top.
+          d = te + ((tx - te) * (hEntry - b.height)) / (hEntry - hExit);
+          h = b.height;
+        }
+      }
+      if (d !== null) {
+        best = { distance: d, building: b, heightAboveGround: Math.max(0, Math.min(h, b.height)) };
+        break;
+      }
     }
   }
   return best;
 }
-

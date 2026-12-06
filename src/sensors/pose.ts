@@ -7,6 +7,8 @@ export interface CameraPose {
   pitch: number;
   /** Rotation of the device around the camera axis, degrees (right edge up = +). */
   roll: number;
+  /** True when the camera is near-vertical (|pitch| > 80°): heading is dominated by noise. */
+  headingUnreliable: boolean;
 }
 
 /**
@@ -31,9 +33,11 @@ export function cameraPose(alpha: number, beta: number, gamma: number): CameraPo
   const up = -(cB * cG);
   // Device +X (right edge) vertical component gives roll.
   const rightUp = -cB * sG;
+  const pitch = toDeg(Math.asin(Math.max(-1, Math.min(1, up))));
   return {
     heading: norm360(toDeg(Math.atan2(east, north))),
-    pitch: toDeg(Math.asin(Math.max(-1, Math.min(1, up)))),
+    pitch,
+    headingUnreliable: Math.abs(pitch) > 80,
     roll: toDeg(Math.asin(Math.max(-1, Math.min(1, rightUp)))),
   };
 }

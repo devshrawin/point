@@ -1,15 +1,36 @@
 export const TILE_SIZE = 256;
 const MAX_LAT = 85.0511287798;
 const FAILURE_COOLDOWN_MS = 20_000;
+export const FETCH_TIMEOUT_MS = 10_000;
+export const MIN_ELEVATION = -11000;
+export const MAX_ELEVATION = 9000;
+
+/** fetch() that aborts after `ms` (AbortSignal.timeout, or AbortController fallback for older Safari). */
+export async function fetchWithTimeout(url: string, init: RequestInit = {}, ms = FETCH_TIMEOUT_MS): Promise<Response> {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return fetch(url, { ...init, signal: AbortSignal.timeout(ms) });
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** Returns TILE_SIZE*TILE_SIZE elevations in metres, row-major. */
 export type TileFetcher = (z: number, x: number, y: number) => Promise<Float32Array>;
 
-/** Terrarium: elevation = (R*256 + G + B/256) - 32768. */
+/**
+ * Terrarium: elevation = (R*256 + G + B/256) - 32768.
+ * Values outside [MIN_ELEVATION, MAX_ELEVATION] (e.g. canvas readback noise) become NaN = invalid.
+ */
 export function decodeTerrarium(rgba: ArrayLike<number>): Float32Array {
   const out = new Float32Array(TILE_SIZE * TILE_SIZE);
   for (let i = 0; i < out.length; i++) {
-    out[i] = rgba[i * 4] * 256 + rgba[i * 4 + 1] + rgba[i * 4 + 2] / 256 - 32768;
+    const v = rgba[i * 4] * 256 + rgba[i * 4 + 1] + rgba[i * 4 + 2] / 256 - 32768;
+    out[i] = v >= MIN_ELEVATION && v <= MAX_ELEVATION ? v : NaN;
   }
   return out;
 }
@@ -17,9 +38,17 @@ export function decodeTerrarium(rgba: ArrayLike<number>): Float32Array {
 export const TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 
 export const fetchTerrariumTile: TileFetcher = async (z, x, y) => {
-  const res = await fetch(TERRARIUM_URL.replace('{z}', `${z}`).replace('{x}', `${x}`).replace('{y}', `${y}`));
+  const res = await fetchWithTimeout(
+    TERRARIUM_URL.replace('{z}', `${z}`).replace('{x}', `${x}`).replace('{y}', `${y}`),
+  );
   if (!res.ok) throw new Error(`Elevation tile ${z}/${x}/${y}: HTTP ${res.status}`);
-  const bitmap = await createImageBitmap(await res.blob());
+  const blob = await res.blob();
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  } catch {
+    bitmap = await createImageBitmap(blob); // options unsupported
+  }
   let ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null;
   if (typeof OffscreenCanvas !== 'undefined') {
     ctx = new OffscreenCanvas(TILE_SIZE, TILE_SIZE).getContext('2d', { willReadFrequently: true });
@@ -76,7 +105,7 @@ export class Terrain {
 
   private loadTile(z: number, x: number, y: number): Promise<Float32Array> {
     const key = `${z}/${x}/${y}`;
-    const hit = this.cache.get(key);
+    const hit = this.cached(z, x, y);
     if (hit) return Promise.resolve(hit);
     const inflight = this.pending.get(key);
     if (inflight) return inflight;
@@ -130,30 +159,51 @@ export class Terrain {
     };
   }
 
-  /** Elevation if all needed tiles are already cached, else null. */
-  sample(lat: number, lon: number, z: number): number | null {
+  /**
+   * Looks up an elevation. `ready` is false if a needed tile is not cached; `value` is null if
+   * all four neighbouring samples are invalid (NaN).
+   */
+  private lookup(lat: number, lon: number, z: number): { ready: boolean; value: number | null } {
     const { fx, fy, px } = this.neighbourhood(lat, lon, z);
     const v: number[] = [];
     for (const p of px) {
       const t = this.cached(z, p.tx, p.ty);
-      if (!t) return null;
+      if (!t) return { ready: false, value: null };
       v.push(t[p.py * TILE_SIZE + p.px]);
     }
-    const top = v[0] * (1 - fx) + v[1] * fx;
-    const bottom = v[2] * (1 - fx) + v[3] * fx;
-    return top * (1 - fy) + bottom * fy;
+    const w = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
+    let sum = 0;
+    let wsum = 0;
+    for (let i = 0; i < 4; i++) {
+      if (Number.isNaN(v[i])) continue; // invalid sample: renormalise over valid neighbours
+      sum += v[i] * w[i];
+      wsum += w[i];
+    }
+    if (wsum <= 1e-9) {
+      const valid = v.filter((x) => !Number.isNaN(x));
+      return { ready: true, value: valid.length ? valid[0] : null };
+    }
+    return { ready: true, value: sum / wsum };
+  }
+
+  /** Elevation if all needed tiles are already cached (and valid), else null. */
+  sample(lat: number, lon: number, z: number): number | null {
+    return this.lookup(lat, lon, z).value;
   }
 
   /** Bilinearly interpolated elevation in metres; fetches tiles as needed. Rejects if a tile fails. */
   async getElevation(lat: number, lon: number, z: number): Promise<number> {
-    const fast = this.sample(lat, lon, z);
-    if (fast !== null) return fast;
-    const { px } = this.neighbourhood(lat, lon, z);
-    const unique = new Map(px.map((p) => [`${p.tx}/${p.ty}`, p]));
-    await Promise.all([...unique.values()].map((p) => this.loadTile(z, p.tx, p.ty)));
-    const v = this.sample(lat, lon, z);
-    if (v === null) throw new Error('Elevation tile evicted while sampling');
-    return v;
+    const fast = this.lookup(lat, lon, z);
+    if (fast.value !== null) return fast.value;
+    if (!fast.ready) {
+      const { px } = this.neighbourhood(lat, lon, z);
+      const unique = new Map(px.map((p) => [`${p.tx}/${p.ty}`, p]));
+      await Promise.all([...unique.values()].map((p) => this.loadTile(z, p.tx, p.ty)));
+    }
+    const r = this.lookup(lat, lon, z);
+    if (!r.ready) throw new Error('Elevation tile evicted while sampling');
+    if (r.value === null) throw new Error('Elevation data invalid at this location');
+    return r.value;
   }
 
   get size(): number {

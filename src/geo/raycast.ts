@@ -35,6 +35,8 @@ export interface TargetEstimate {
   elevation: number;
   buildingName?: string;
   uncertainty: Uncertainty | null;
+  /** The input this estimate was computed from (lets callers detect staleness). */
+  input: RayInput;
 }
 
 export interface RaycastDeps {
@@ -66,6 +68,14 @@ interface Ray {
 
 const rayHeight = (r: Ray, d: number): number => r.eyeAbs + d * Math.tan(toRad(r.pitch)) - curvatureDrop(d);
 
+const MIN_STEP = 5;
+const SKY_HEIGHT = 9000;
+const SKY_MARGIN = 500;
+
+/** Metres per DEM pixel at the zoom used for distance d (never step coarser than the data). */
+const pixelSize = (d: number, lat: number): number =>
+  (156543.03 * Math.cos(toRad(lat))) / 2 ** zoomForDistance(d);
+
 async function marchTerrain(
   terrain: Terrain,
   r: Ray,
@@ -73,11 +83,15 @@ async function marchTerrain(
 ): Promise<{ distance: number; elevation: number } | null> {
   let prev = 0;
   let d = stepForDistance(0);
+  let maxGround = -Infinity;
+  const tan45 = Math.tan(Math.PI / 4);
   for (;;) {
     d = Math.min(d, maxDist);
     const p = destination(r.origin, r.bearing, d);
     const ground = await elevationAt(terrain, p, zoomForDistance(d));
-    if (rayHeight(r, d) <= ground) {
+    if (ground > maxGround) maxGround = ground;
+    const h = rayHeight(r, d);
+    if (h <= ground) {
       // Bisect between prev (above ground) and d (below ground).
       let lo = prev;
       let hi = d;
@@ -94,8 +108,13 @@ async function marchTerrain(
       return { distance: hi, elevation: Math.max(hiGround, rayHeight(r, hi)) };
     }
     if (d >= maxDist) return null;
+    // Looking up and already above every peak (and the tallest possible terrain): sky.
+    if (r.pitch >= 0 && h > Math.max(SKY_HEIGHT, maxGround + SKY_MARGIN)) return null;
     prev = d;
-    d += stepForDistance(d);
+    // Clearance-limited step: a 45° slope cannot close the gap faster than 1:1; never coarser
+    // than the DEM resolution or the distance schedule, so thin ridges are not stepped over.
+    const cap = Math.max(MIN_STEP, Math.min(stepForDistance(d), pixelSize(d, r.origin.lat)));
+    d += Math.min(cap, Math.max(MIN_STEP, (h - ground) / tan45));
   }
 }
 
@@ -121,6 +140,7 @@ export async function estimateTarget(input: RayInput, deps: RaycastDeps): Promis
     lon: input.lon,
     elevation: ground0,
     uncertainty: null,
+    input,
   };
 
   let distance = main?.distance ?? Infinity;
@@ -140,8 +160,8 @@ export async function estimateTarget(input: RayInput, deps: RaycastDeps): Promis
         distance = hit.distance;
         method = 'building';
         buildingName = hit.building.name;
-        elevation =
-          terrain.sample(...latLonArgs(destination(origin, input.bearing, distance)), GROUND_ZOOM) ?? ground0;
+        const g = terrain.sample(...latLonArgs(destination(origin, input.bearing, distance)), GROUND_ZOOM) ?? ground0;
+        elevation = g + hit.heightAboveGround;
       }
     } catch (e) {
       deps.onWarning?.(`Buildings unavailable: ${e instanceof Error ? e.message : String(e)}`);
@@ -151,12 +171,34 @@ export async function estimateTarget(input: RayInput, deps: RaycastDeps): Promis
   if (method === 'none') return result;
 
   const pos = destination(origin, input.bearing, distance);
-  result = { method, distance, lat: pos.lat, lon: pos.lon, elevation, buildingName, uncertainty: null };
-  result.uncertainty = await uncertainty(terrain, base, maxDist, acc, distance);
+  result = { method, distance, lat: pos.lat, lon: pos.lon, elevation, buildingName, uncertainty: null, input };
+  result.uncertainty =
+    method === 'building'
+      ? buildingUncertainty(base, acc, distance)
+      : await uncertainty(terrain, base, maxDist, acc, distance, deps.onWarning);
   return result;
 }
 
 const latLonArgs = (p: LatLon): [number, number] => [p.lat, p.lon];
+
+const bearingsOf = (base: Ray, acc: number): [number, number] => [
+  (((base.bearing - acc) % 360) + 360) % 360,
+  (base.bearing + acc) % 360,
+];
+
+/** Building hits are bounded by a simple ±10 % distance band (the footprint is the real limit). */
+function buildingUncertainty(base: Ray, acc: number, dist: number): Uncertainty {
+  const [leftBearing, rightBearing] = bearingsOf(base, acc);
+  return {
+    nearDist: dist * 0.9,
+    farDist: dist * 1.1,
+    farOpen: false,
+    leftBearing,
+    rightBearing,
+    leftDist: dist,
+    rightDist: dist,
+  };
+}
 
 async function uncertainty(
   terrain: Terrain,
@@ -164,16 +206,21 @@ async function uncertainty(
   maxDist: number,
   acc: number,
   mainDist: number,
+  onWarning?: (msg: string) => void,
 ): Promise<Uncertainty> {
-  const leftBearing = (((base.bearing - acc) % 360) + 360) % 360;
-  const rightBearing = (base.bearing + acc) % 360;
-  const [lo, hi, left, right] = await Promise.all([
+  const [leftBearing, rightBearing] = bearingsOf(base, acc);
+  const settled = await Promise.allSettled([
     marchTerrain(terrain, { ...base, pitch: base.pitch - 0.5 }, maxDist),
     marchTerrain(terrain, { ...base, pitch: base.pitch + 0.5 }, maxDist),
     marchTerrain(terrain, { ...base, bearing: leftBearing }, maxDist),
     marchTerrain(terrain, { ...base, bearing: rightBearing }, maxDist),
   ]);
-  const hits = [lo, hi, left, right].map((h) => h?.distance ?? Infinity);
+  // A failed side ray (e.g. a tile did not load) is treated as open-ended: the main hit stands.
+  const results = settled.map((s) => (s.status === 'fulfilled' ? s.value : null));
+  const failed = settled.find((s) => s.status === 'rejected');
+  if (failed) onWarning?.('Uncertainty band incomplete: some terrain tiles failed to load');
+  const [, , left, right] = results;
+  const hits = results.map((h) => h?.distance ?? Infinity);
   const farOpen = hits.some((h) => !Number.isFinite(h));
   const finite = [mainDist, ...hits.filter(Number.isFinite)];
   return {
@@ -182,7 +229,7 @@ async function uncertainty(
     farOpen,
     leftBearing,
     rightBearing,
-    leftDist: left?.distance ?? maxDist,
-    rightDist: right?.distance ?? maxDist,
+    leftDist: left?.distance ?? (settled[2].status === 'rejected' ? mainDist : maxDist),
+    rightDist: right?.distance ?? (settled[3].status === 'rejected' ? mainDist : maxDist),
   };
 }

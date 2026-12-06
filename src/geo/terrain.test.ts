@@ -51,3 +51,49 @@ describe('Terrain', () => {
     await expect(terrain.getElevation(0, 0, 5)).rejects.toThrow('boom');
   });
 });
+
+describe('audit fixes: terrain', () => {
+  it('decode marks out-of-range elevations invalid (NaN)', () => {
+    const rgba = new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4);
+    for (let i = 0; i < TILE_SIZE * TILE_SIZE; i++) rgba.set([128, 0, 0, 255], i * 4);
+    rgba.set([255, 255, 255, 255], 0); // +32767 m
+    rgba.set([0, 0, 0, 255], 4); // -32768 m
+    const t = decodeTerrarium(rgba);
+    expect(Number.isNaN(t[0])).toBe(true);
+    expect(Number.isNaN(t[1])).toBe(true);
+    expect(t[2]).toBe(0);
+  });
+
+  it('invalid neighbour samples are skipped; fully invalid area rejects', async () => {
+    const bad = new Float32Array(TILE_SIZE * TILE_SIZE).fill(NaN);
+    const mixed = new Float32Array(TILE_SIZE * TILE_SIZE).fill(50);
+    mixed[0] = NaN;
+    const t1 = new Terrain(async () => mixed);
+    await t1.getElevation(46.5, 8, 10);
+    expect(t1.sample(46.5, 8, 10)).toBeCloseTo(50, 3);
+    const t2 = new Terrain(async () => bad);
+    await expect(t2.getElevation(46.5, 8, 10)).rejects.toThrow(/invalid/);
+    expect(t2.sample(46.5, 8, 10)).toBeNull();
+  });
+
+  it('cache hits refresh LRU order', async () => {
+    const fetched: string[] = [];
+    const t = new Terrain(
+      async (z, x, y) => {
+        fetched.push(`${z}/${x}/${y}`);
+        return new Float32Array(TILE_SIZE * TILE_SIZE);
+      },
+      { maxTiles: 2 },
+    );
+    // Three distinct tiles at z=2 (tile centres, so each lookup touches one tile)
+    await t.getElevation(33, -135, 2);
+    const first = fetched.length;
+    await t.getElevation(33, -45, 2);
+    await t.getElevation(33, -135, 2); // hit: refresh
+    await t.getElevation(33, 45, 2); // evicts the least recently used (-45), not -135
+    const n = fetched.length;
+    await t.getElevation(33, -135, 2);
+    expect(fetched.length).toBe(n);
+    expect(first).toBeGreaterThan(0);
+  });
+});

@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { BuildingStore, buildingHeight, firstBuildingHit, parseBuildings, type Building } from './buildings';
-import { changedEnough } from './estimator';
+import { describe, expect, it, vi } from 'vitest';
+import { BuildingStore, OverpassError, buildingHeight, firstBuildingHit, parseBuildings, type Building } from './buildings';
+import { TargetEstimator, changedEnough } from './estimator';
 import { destination, haversine, toRad, curvatureDrop } from './math';
 import { estimateTarget } from './raycast';
 import { Terrain, TILE_SIZE, type TileFetcher } from './terrain';
@@ -173,5 +173,263 @@ describe('estimator throttling', () => {
     expect(changedEnough(a, { ...a, bearing: 10.5 })).toBe(true);
     expect(changedEnough(a, { ...a, pitch: 0.2 })).toBe(true);
     expect(changedEnough(a, { ...a, useBuildings: true })).toBe(true);
+  });
+});
+
+describe('audit fixes: raycast', () => {
+  it('grazing ray hits a thin 30 m ridge in front of a bigger far mountain', async () => {
+    const ridge = destination(origin, 90, 8000);
+    const mtn = destination(origin, 90, 15000);
+    const halfLon = (15 / 111195) / Math.cos(toRad(origin.lat));
+    const terrain = new Terrain(
+      syntheticTiles((_lat, lon) => {
+        if (Math.abs(lon - ridge.lon) <= halfLon) return 400;
+        if (lon >= mtn.lon) return 2500;
+        return 0;
+      }),
+    );
+    // Ray height ~200 m at 8 km: 200 = 1.6 + 8000*tan(p) - curvature
+    const pitch = (Math.atan((200 - 1.6 + curvatureDrop(8000)) / 8000) * 180) / Math.PI;
+    const r = await estimateTarget({ ...origin, eyeHeight: 1.6, bearing: 90, pitch }, { terrain });
+    expect(r.method).toBe('terrain');
+    expect(Math.abs(r.distance - 8000)).toBeLessThan(60);
+  });
+
+  it('looking steeply up exits early as sky without marching to maxDist', async () => {
+    const terrain = flat();
+    const spy = vi.spyOn(terrain, 'sample');
+    const r = await estimateTarget({ ...origin, eyeHeight: 1.6, bearing: 0, pitch: 60 }, { terrain });
+    expect(r.method).toBe('none');
+    expect(spy.mock.calls.length).toBeLessThan(900);
+  });
+
+  it('result carries its input', async () => {
+    const input = { ...origin, eyeHeight: 1.6, bearing: 33, pitch: -2 };
+    const r = await estimateTarget(input, { terrain: flat() });
+    expect(r.input).toEqual(input);
+    const sky = await estimateTarget({ ...input, pitch: 20 }, { terrain: flat() });
+    expect(sky.input.bearing).toBe(33);
+  });
+
+  it('main terrain hit survives failure of side-ray tiles', async () => {
+    const inner = syntheticTiles(() => 0);
+    // Only the tile column containing the origin loads; side rays leave it and fail.
+    const terrain = new Terrain(async (z, x, y) => {
+      if (x !== Math.floor(((origin.lon + 180) / 360) * 2 ** z)) throw new Error('boom');
+      return inner(z, x, y);
+    });
+    const warnings: string[] = [];
+    const r = await estimateTarget(
+      { ...origin, eyeHeight: 100, bearing: 0, pitch: -1, accuracyDeg: 45 },
+      { terrain, onWarning: (m) => warnings.push(m) },
+    );
+    expect(r.method).toBe('terrain');
+    expect(r.uncertainty).not.toBeNull();
+    expect(r.uncertainty!.farOpen).toBe(true);
+    expect(Number.isFinite(r.uncertainty!.nearDist)).toBe(true);
+    expect(warnings.length).toBeGreaterThan(0);
+  });
+});
+
+describe('audit fixes: buildings', () => {
+  const box = (cx: number, cy: number, half: number, height: number, id = 1): Building => {
+    const pt = (x: number, y: number) => ({
+      lat: origin.lat + y / 111195,
+      lon: origin.lon + x / (111195 * Math.cos(toRad(origin.lat))),
+    });
+    return {
+      id,
+      height,
+      ring: [pt(cx - half, cy - half), pt(cx + half, cy - half), pt(cx + half, cy + half), pt(cx - half, cy + half)],
+    };
+  };
+
+  it('roof hit: ray entering above the roof but descending into it hits where it crosses the top', () => {
+    // building 100..140 m north, height 20; ray height 30 at 100 m falling to 10 at 140 m
+    const b = box(0, 120, 20, 20);
+    const hit = firstBuildingHit([b], origin, 0, 1000, (d) => 30 - ((d - 100) * 20) / 40);
+    expect(hit!.distance).toBeCloseTo(120, 0);
+    expect(hit!.heightAboveGround).toBeCloseTo(20, 5);
+  });
+
+  it('building elevation = ground + ray height (capped at roof)', async () => {
+    const p = destination(origin, 0, 200);
+    const d = 0.0002;
+    const resp = {
+      elements: [
+        {
+          type: 'way',
+          id: 1,
+          tags: { height: '30' },
+          geometry: [
+            { lat: p.lat - d, lon: p.lon - d },
+            { lat: p.lat - d, lon: p.lon + d },
+            { lat: p.lat + d, lon: p.lon + d },
+            { lat: p.lat + d, lon: p.lon - d },
+          ],
+        },
+      ],
+    };
+    const r = await estimateTarget(
+      { ...origin, eyeHeight: 1.6, bearing: 0, pitch: 0, useBuildings: true },
+      { terrain: new Terrain(syntheticTiles(() => 100)), buildings: new BuildingStore(async () => resp) },
+    );
+    expect(r.method).toBe('building');
+    expect(r.elevation).toBeCloseTo(101.6, 0);
+    expect(r.uncertainty!.nearDist).toBeCloseTo(r.distance * 0.9, 5);
+    expect(r.uncertainty!.farOpen).toBe(false);
+  });
+
+  it('parses multipolygon relations (outer ways) and queries them', async () => {
+    const ring = [
+      { lat: 46.5, lon: 8 },
+      { lat: 46.5, lon: 8.001 },
+      { lat: 46.501, lon: 8.001 },
+    ];
+    const resp = {
+      elements: [
+        {
+          type: 'relation',
+          id: 7,
+          tags: { building: 'yes', name: 'Hall' },
+          members: [
+            { type: 'way', role: 'outer', geometry: ring },
+            { type: 'way', role: 'inner', geometry: ring },
+          ],
+        },
+      ],
+    };
+    const b = parseBuildings(resp);
+    expect(b).toHaveLength(1);
+    expect(b[0].name).toBe('Hall');
+    let query = '';
+    const store = new BuildingStore(async (q) => {
+      query = q;
+      return resp;
+    });
+    const list = await store.load(origin, 0, 500);
+    expect(query).toContain('relation["building"]');
+    expect(list.length).toBe(1);
+  });
+
+  it('initial load covers 2 km around origin in a single query', async () => {
+    let calls = 0;
+    const store = new BuildingStore(async () => {
+      calls++;
+      return { elements: [] };
+    });
+    await store.load(origin, 0, 300);
+    await store.load(origin, 270, 1500);
+    await store.load(origin, 135, 1900);
+    expect(calls).toBe(1);
+  });
+
+  it('indexes by bbox cells: a building crossing a cell boundary is found from the other cell', async () => {
+    // spans lat 46.499..46.501 across the 46.50 cell edge; ray starts south of it
+    const geometry = [
+      { lat: 46.499, lon: 8.0 },
+      { lat: 46.499, lon: 8.0005 },
+      { lat: 46.501, lon: 8.0005 },
+      { lat: 46.501, lon: 8.0 },
+    ];
+    const store = new BuildingStore(async () => ({ elements: [{ type: 'way', id: 5, geometry }] }));
+    const list = await store.load({ lat: 46.505, lon: 8.00025 }, 0, 100);
+    expect(list.map((b) => b.id)).toContain(5);
+  });
+
+  it('server remark (timeout) does not mark cells loaded; later call retries', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const store = new BuildingStore(async () => {
+        calls++;
+        return calls === 1 ? { elements: [], remark: 'runtime error: Query timed out' } : { elements: [] };
+      });
+      await expect(store.load(origin, 0, 500)).rejects.toThrow(/timed out/);
+      await expect(store.load(origin, 0, 500)).rejects.toThrow(/recently failed/); // backoff, no request
+      expect(calls).toBe(1);
+      vi.advanceTimersByTime(6000);
+      await store.load(origin, 0, 500);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('respects Retry-After from a 429', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const store = new BuildingStore(async () => {
+        calls++;
+        if (calls === 1) throw new OverpassError('Overpass HTTP 429', 60_000);
+        return { elements: [] };
+      });
+      await expect(store.load(origin, 0, 500)).rejects.toThrow(/429/);
+      vi.advanceTimersByTime(30_000);
+      await expect(store.load(origin, 0, 500)).rejects.toThrow(/recently failed/);
+      vi.advanceTimersByTime(31_000);
+      await store.load(origin, 0, 500);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('audit fixes: estimator', () => {
+  it('whole-run timeout resets running, reports error, then recovers', async () => {
+    vi.useFakeTimers();
+    try {
+      const hung = new Terrain(() => new Promise<Float32Array>(() => undefined));
+      const deps = { terrain: hung };
+      const errors: Error[] = [];
+      const results: unknown[] = [];
+      const est = new TargetEstimator(deps, (r) => results.push(r), (e) => errors.push(e), 1000);
+      est.update({ ...origin, eyeHeight: 1.6, bearing: 0, pitch: -2 });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(errors[0]?.message).toMatch(/timed out/);
+      deps.terrain = flat();
+      est.update({ ...origin, eyeHeight: 1.6, bearing: 5, pitch: -2 });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(results.length).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('backs off exponentially (250 ms -> 5 s cap) after errors and resets after success', async () => {
+    vi.useFakeTimers();
+    try {
+      const deps = {
+        terrain: new Terrain(async () => {
+          throw new Error('down');
+        }),
+      };
+      const errTimes: number[] = [];
+      let results = 0;
+      const est = new TargetEstimator(deps, () => results++, () => errTimes.push(Date.now()));
+      let b = 0;
+      for (let t = 0; t < 20_000; t += 100) {
+        est.update({ ...origin, eyeHeight: 1.6, bearing: (b += 1), pitch: -2 });
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      const gaps = errTimes.slice(1).map((t, i) => t - errTimes[i]);
+      expect(gaps[0]).toBeGreaterThanOrEqual(500);
+      expect(gaps[1]).toBeGreaterThan(gaps[0]);
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(5100);
+      expect(gaps[gaps.length - 1]).toBeGreaterThanOrEqual(4900);
+      // recovery
+      deps.terrain = flat();
+      await vi.advanceTimersByTimeAsync(6000);
+      est.update({ ...origin, eyeHeight: 1.6, bearing: 200, pitch: -2 });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(results).toBe(1);
+      est.update({ ...origin, eyeHeight: 1.6, bearing: 250, pitch: -2 });
+      await vi.advanceTimersByTimeAsync(300); // back to the 250 ms cadence
+      expect(results).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

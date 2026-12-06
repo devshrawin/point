@@ -2,6 +2,8 @@ import { angleDiff, haversine } from './math';
 import { estimateTarget, type RayInput, type RaycastDeps, type TargetEstimate } from './raycast';
 
 const MIN_INTERVAL_MS = 250; // ~4 Hz
+const MAX_BACKOFF_MS = 5000;
+export const RUN_TIMEOUT_MS = 15_000;
 
 /** True if the new input differs enough from the last computed one to be worth recomputing. */
 export function changedEnough(prev: RayInput | null, next: RayInput): boolean {
@@ -24,11 +26,13 @@ export class TargetEstimator {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private lastRun = 0;
   private generation = 0;
+  private errors = 0;
 
   constructor(
     private readonly deps: RaycastDeps,
     private readonly onResult: (r: TargetEstimate) => void,
     private readonly onError: (e: Error) => void,
+    private readonly timeoutMs = RUN_TIMEOUT_MS,
   ) {}
 
   update(input: RayInput): void {
@@ -45,7 +49,9 @@ export class TargetEstimator {
 
   private schedule(): void {
     if (this.running || this.timer) return;
-    const wait = Math.max(0, MIN_INTERVAL_MS - (Date.now() - this.lastRun));
+    const interval =
+      this.errors > 0 ? Math.min(MAX_BACKOFF_MS, MIN_INTERVAL_MS * 2 ** this.errors) : MIN_INTERVAL_MS;
+    const wait = Math.max(0, interval - (Date.now() - this.lastRun));
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.run();
@@ -58,13 +64,20 @@ export class TargetEstimator {
     this.running = true;
     const gen = this.generation;
     this.last = input;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const result = await estimateTarget(input, this.deps);
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Target estimation timed out')), this.timeoutMs);
+      });
+      const result = await Promise.race([estimateTarget(input, this.deps), timeout]);
+      this.errors = 0;
       if (gen === this.generation) this.onResult(result);
     } catch (e) {
-      this.last = null; // retry on next update
+      this.errors++;
+      this.last = null; // retry on next update (with backoff)
       this.onError(e instanceof Error ? e : new Error(String(e)));
     } finally {
+      clearTimeout(timer);
       this.running = false;
       this.lastRun = Date.now();
       if (this.latest && changedEnough(this.last, this.latest)) this.schedule();

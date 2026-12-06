@@ -17,6 +17,8 @@ export interface Settings {
   showSky: boolean;
   /** Show live aircraft (polls adsb.lol). */
   showAircraft: boolean;
+  /** CORS proxy for ADS-B data (see proxy/README.md); empty = direct providers only. */
+  aircraftProxy: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -29,6 +31,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showPois: true,
   showSky: true,
   showAircraft: false,
+  aircraftProxy: (import.meta.env.VITE_AIRCRAFT_PROXY as string | undefined) ?? '',
 };
 
 const KEY = 'point.settings.v1';
