@@ -44,6 +44,7 @@ export class PointMap {
   private onFollowChange: (following: boolean) => void = () => undefined;
   private lastUser: LatLon | null = null;
   private zoomBucket = 0;
+  private shotTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(container: HTMLElement) {
     this.map = new MapLibreMap({
@@ -90,7 +91,7 @@ export class PointMap {
 
   private addLayers(): void {
     const m = this.map;
-    for (const id of ['accuracy', 'band', 'cone', 'line', 'tri', 'target', 'user', 'locks']) {
+    for (const id of ['accuracy', 'band', 'cone', 'line', 'tri', 'target', 'user', 'locks', 'shot']) {
       m.addSource(id, { type: 'geojson', data: empty() });
     }
     m.addLayer({ id: 'accuracy-fill', type: 'fill', source: 'accuracy', paint: { 'fill-color': '#4cc2ff', 'fill-opacity': 0.15 } });
@@ -105,6 +106,7 @@ export class PointMap {
     m.addLayer({ id: 'tri-fix', type: 'circle', source: 'tri', filter: kind('fix'), paint: { 'circle-radius': 8, 'circle-color': '#b184ff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
     m.addLayer({ id: 'locks', type: 'circle', source: 'locks', paint: { 'circle-radius': 7, 'circle-color': '#ffd23f', 'circle-stroke-color': '#000', 'circle-stroke-width': 2 } });
     m.addLayer({ id: 'target', type: 'circle', source: 'target', paint: { 'circle-radius': 9, 'circle-color': '#ff5a4f', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+    m.addLayer({ id: 'shot', type: 'circle', source: 'shot', paint: { 'circle-radius': 10, 'circle-color': '#b184ff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
     m.addLayer({ id: 'user', type: 'circle', source: 'user', paint: { 'circle-radius': 8, 'circle-color': '#2d8cff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
   }
 
@@ -233,6 +235,16 @@ export class PointMap {
     this.whenReady(() =>
       this.setData('locks', { type: 'FeatureCollection', features: locks.map((l) => point(l)) }),
     );
+  }
+
+  /** Shows a temporary marker (default 20 s) and flies to it. */
+  showShotMarker(p: LatLon, ms = 20_000): void {
+    this.whenReady(() => {
+      this.setData('shot', { type: 'FeatureCollection', features: [point(p)] });
+      clearTimeout(this.shotTimer);
+      this.shotTimer = setTimeout(() => this.setData('shot', empty()), ms);
+    });
+    this.flyTo(p);
   }
 
   flyTo(p: LatLon): void {

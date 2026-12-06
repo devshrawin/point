@@ -1,4 +1,6 @@
-import { createSunCalibrateButton, type UiPose } from '../features/sky';
+import { createSunCalibrateButton, moonPath, sunPath, type PathPoint, type UiPose } from '../features/sky';
+import { createHorizonStrip, skylinePeaks, sunriseText, terrainSunrise, type HorizonProfile, type HorizonStrip } from '../features/horizon';
+import type { Poi } from '../features/ar';
 import { formatDistance, el } from './dom';
 import type { LockedPin } from '../state/locks';
 import type { Settings } from '../state/settings';
@@ -105,6 +107,7 @@ export class SettingsSheet extends Sheet {
       el('h3', {}, 'Overlays'),
       checkbox('Points of interest labels (OSM, uses Overpass)', s.showPois, (v) => set('showPois', v), 'set-pois'),
       checkbox('Sun & moon overlay', s.showSky, (v) => set('showSky', v), 'set-sky'),
+      checkbox('Skyline overlay (terrain ridge line on camera)', s.showSkyline, (v) => set('showSkyline', v), 'set-skyline'),
       checkbox('Aircraft labels (ADS-B, uses adsb.lol)', s.showAircraft, (v) => set('showAircraft', v), 'set-aircraft'),
       aircraftNote,
       el('label', { class: 'row text' },
@@ -188,21 +191,103 @@ export class LocksSheet extends Sheet {
   }
 }
 
+export interface HorizonHooks {
+  /** Computes (or returns the cached) horizon; null when there is no GPS fix yet. */
+  load(onProgress: (fraction: number) => void): Promise<HorizonProfile | null>;
+  /** Current corrected heading and POIs (for the skyline peak labels). */
+  getView(): { heading: number; pois: Poi[] };
+  /** Called when the sheet is closed (abort a running computation). */
+  onClose(): void;
+}
+
+/** Bottom sheet with the 360 degree skyline strip and sunset/sunrise text. Computes lazily on show(). */
+export class HorizonSheet extends Sheet {
+  private run = 0;
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private strip: HorizonStrip | null = null;
+  constructor(private readonly hooks: HorizonHooks) {
+    super('Horizon & sunset', 'horizon-sheet');
+  }
+
+  override show(): void {
+    super.show();
+    const run = ++this.run;
+    this.cleanup();
+    const bar = el('progress', { max: 100, value: 0, class: 'hz-progress', 'data-testid': 'hz-progress' });
+    const status = el('p', { class: 'fine', 'data-testid': 'hz-status' }, 'Computing horizon…');
+    this.body.replaceChildren(status, bar);
+    this.hooks
+      .load((f) => {
+        if (run === this.run) bar.value = Math.round(f * 100);
+      })
+      .then((h) => {
+        if (run !== this.run) return;
+        if (!h) {
+          status.textContent = 'Waiting for a GPS fix…';
+          bar.remove();
+          return;
+        }
+        this.render(h);
+      })
+      .catch((e: unknown) => {
+        if (run !== this.run || (e instanceof DOMException && e.name === 'AbortError')) return;
+        status.textContent = `Couldn't compute horizon: ${e instanceof Error ? e.message : String(e)}`;
+        bar.remove();
+      });
+  }
+
+  override hide(): void {
+    this.run++;
+    this.cleanup();
+    super.hide();
+    this.hooks.onClose();
+  }
+
+  private cleanup(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    this.strip?.destroy();
+    this.strip = null;
+  }
+
+  private render(h: HorizonProfile): void {
+    const date = new Date();
+    const sun: PathPoint[] = sunPath(date, h.lat, h.lon);
+    const moon: PathPoint[] = moonPath(date, h.lat, h.lon);
+    const holder = el('div', { class: 'hz-strip', 'data-testid': 'hz-strip' });
+    const sunrise = el('p', { class: 'fine', 'data-testid': 'hz-sunrise', text: sunriseText(terrainSunrise(h, date)) });
+    let span = 180;
+    const toggle = el('button', { class: 'btn', 'data-testid': 'hz-span', onclick: () => {
+      span = span === 180 ? 360 : 180;
+      toggle.textContent = span === 180 ? 'Show full 360°' : 'Show forward view';
+      draw();
+    } }, 'Show full 360°');
+    this.body.replaceChildren(holder, sunrise, el('p', { class: 'fine' }, `Skyline from your position, ${h.missing > 0 ? 'partly estimated (some elevation data missing), ' : ''}terrain only (no trees or buildings).`), toggle);
+    const strip = createHorizonStrip(holder);
+    this.strip = strip;
+    const peaks = skylinePeaks(h, this.hooks.getView().pois).map((p) => p.poi);
+    const draw = (): void => strip.update(h, this.hooks.getView().heading, { sunPath: sun, moonPath: moon, pois: peaks, date, spanDeg: span });
+    draw();
+    this.timer = setInterval(draw, 500);
+  }
+}
+
 /** Secondary toolbar actions that do not fit on a phone-width toolbar. */
 export class MoreSheet extends Sheet {
   readonly measure: HTMLButtonElement;
-  constructor(onSettings: () => void, onTri: () => void, onMeasure: () => void) {
+  constructor(a: { settings(): void; tri(): void; measure(): void; gallery(): void; horizon(): void }) {
     super('More', 'more-sheet');
-    const item = (testId: string, title: string, sub: string, fn: () => void) => {
-      const b = el('button', { class: 'btn menu-item', 'data-testid': testId, onclick: () => { this.hide(); fn(); } },
-        el('strong', {}, title), el('span', { class: 'fine' }, sub));
-      return b;
-    };
-    this.measure = item('more-measure', 'Measure height', 'Height of an object at the current target distance', onMeasure);
+    const item = (testId: string, icon: string, title: string, sub: string, fn: () => void) =>
+      el('button', { class: 'btn menu-item', 'data-testid': testId, onclick: () => { this.hide(); fn(); } },
+        el('span', { class: 'menu-icon', 'aria-hidden': 'true', text: icon }),
+        el('span', { class: 'menu-text' }, el('strong', {}, title), el('span', { class: 'fine' }, sub)));
+    this.measure = item('more-measure', '📏', 'Measure height', 'Height of an object at the current target distance', a.measure);
     this.body.append(
-      item('more-tri', 'Triangulate', 'Locate a distant target from two viewpoints', onTri),
+      item('more-tri', '🔺', 'Triangulate', 'Locate a distant target from two viewpoints', a.tri),
       this.measure,
-      item('settings-button', 'Settings', 'Overlays, compass, sun calibration, eye height', onSettings),
+      item('more-gallery', '🖼', 'Gallery', 'Geotagged snapshots you captured', a.gallery),
+      item('more-horizon', '⛰', 'Horizon & sunset', 'Terrain skyline, sunrise and sunset behind ridges', a.horizon),
+      item('settings-button', '⚙', 'Settings', 'Overlays, compass, sun calibration, eye height', a.settings),
     );
   }
 }

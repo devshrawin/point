@@ -426,6 +426,75 @@ try {
     await context.close();
     console.log('ok  start screen + hint scenario');
   }
+  // Scenario 6: capture gallery, horizon sheet and skyline overlay (ridge 3 km east).
+  {
+    const { context, page, errors } = await openApp(browser, base, 'ridge');
+    await setRange(page, 'debug-heading', 90);
+    await setRange(page, 'debug-pitch', 5);
+    await page.waitForFunction(() => /terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    const nonEmpty = (sel) =>
+      page.evaluate((q) => {
+        const c = document.querySelector(q);
+        if (!c || !c.width || !c.height) return 0;
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++;
+        return n;
+      }, sel);
+    const openMore = async (id) => {
+      await page.locator('[data-testid="more-button"]').click();
+      await page.locator(`[data-testid="${id}"]`).click();
+    };
+
+    // Capture -> gallery.
+    const shutter = page.locator('.pt-cap-shutter');
+    const sb = await shutter.boundingBox();
+    assert.ok(Math.abs(sb.width - 64) < 1 && Math.abs(sb.height - 64) < 1, 'shutter is 64px');
+    const readout = await page.locator('.target-readout').boundingBox();
+    assert.ok(sb.y + sb.height <= readout.y + 1, 'shutter above the readout');
+    await shutter.click();
+    await page.locator('.toast', { hasText: 'Saved to gallery' }).waitFor({ timeout: 10000 });
+    await openMore('more-gallery');
+    await page.locator('.pt-cap-thumb img').first().waitFor({ state: 'visible', timeout: 5000 });
+    assert.equal(await page.locator('.pt-cap-thumb').count(), 1, 'gallery has 1 item');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${SHOT_DIR}/e2e-gallery.png` });
+    await page.locator('.pt-cap-thumb').first().click();
+    await page.locator('.pt-cap-full img').waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Show on map' }).click();
+    assert.equal(await page.locator('.pt-cap-sheet.pt-cap-open').count(), 0, 'gallery closed after Show on map');
+
+    // Horizon sheet.
+    await openMore('more-horizon');
+    await page.locator('[data-testid="horizon-sheet"] .pt-hz-canvas').waitFor({ state: 'visible', timeout: 30000 });
+    await page.waitForTimeout(500);
+    assert.ok((await nonEmpty('.pt-hz-canvas')) > 200, 'horizon strip drew pixels');
+    assert.match(await page.locator('.pt-hz-text').innerText(), /Sun (sets|rises)|sunset/i, 'sunset text');
+    assert.match(await text(page, 'hz-sunrise'), /Sun rises|sunrise/i, 'sunrise text');
+    await page.locator('[data-testid="hz-span"]').click();
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: `${SHOT_DIR}/e2e-horizon.png` });
+    await page.getByRole('button', { name: 'Done' }).last().click();
+
+    // Skyline overlay: off by default, draws once enabled.
+    assert.equal(await nonEmpty('.pt-hz-overlay'), 0, 'overlay empty while off');
+    await openMore('settings-button');
+    await page.locator('[data-testid="set-skyline"]').check();
+    await page.getByRole('button', { name: 'Done' }).last().click();
+    await page.waitForFunction(() => {
+      const c = document.querySelector('.pt-hz-overlay');
+      if (!c || c.hidden) return false;
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      for (let i = 3; i < d.length; i += 4) if (d[i] > 0) return true;
+      return false;
+    }, null, { timeout: 30000 });
+    await page.screenshot({ path: `${SHOT_DIR}/e2e-skyline.png` });
+    const real = errors.filter((e) => !/Failed to load resource/i.test(e));
+    assert.deepEqual(real, [], `no page errors: ${real}`);
+    await context.close();
+    console.log('ok  capture + horizon scenario');
+  }
+
   console.log('e2e passed; screenshot:', SHOT);
 } catch (e) {
   failed = true;

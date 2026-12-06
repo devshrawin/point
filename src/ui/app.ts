@@ -12,6 +12,8 @@ import {
   type AircraftController,
   type AircraftMapLayer,
 } from '../features/aircraft';
+import { createCaptureButton, createGallerySheet, getGallery, takeCapture, type CaptureLabel } from '../features/capture';
+import { computeHorizon, createHorizonOverlay, terrainSampler, type HorizonProfile } from '../features/horizon';
 import { checkVisibility, createArLayer, createPoiService, poiPriority, type Poi } from '../features/ar';
 import { createHeightPanel, createSkyLayer, type UiPose } from '../features/sky';
 import {
@@ -34,7 +36,7 @@ import { buildDebugPanel } from './debug';
 import { effectiveHfov } from './fov';
 import { el, formatDistance } from './dom';
 import { Hud, type PoiTarget, type UiTarget } from './hud';
-import { LocksSheet, MoreSheet, SettingsSheet } from './sheets';
+import { HorizonSheet, LocksSheet, MoreSheet, SettingsSheet } from './sheets';
 import { buildStartScreen } from './start';
 import { showFirstRunHint } from './hint';
 import { toast } from './toast';
@@ -53,6 +55,8 @@ const LOCK_MAX_STALE_PITCH_DEG = 0.3;
 const PENDING_LOCK_TIMEOUT_MS = 2000;
 const SETTINGS_DEBOUNCE_MS = 150;
 const GROUND_RECHECK_M = 20;
+/** Recompute the horizon only after moving this far (m). */
+const HORIZON_MOVE_M = 500;
 
 /** Manual distance slider: 0..1000 maps logarithmically to 10 m..50 km. */
 const sliderToDist = (v: number): number => 10 * 5000 ** (v / 1000);
@@ -157,11 +161,17 @@ export function mountApp(root: HTMLElement): void {
   video.addEventListener('loadedmetadata', updateFov);
   video.addEventListener('resize', updateFov);
   const cameraPane = el('div', { class: 'pane pane-camera' }, video);
-  // Layer stack over the video (lowest first): sky, AR POIs, aircraft, HUD.
+  // Layer stack over the video (lowest first): sky, skyline overlay, AR POIs, aircraft, HUD.
   const sky = createSkyLayer(cameraPane);
+  const skyline = createHorizonOverlay(cameraPane);
+  skyline.setVisible(false);
   const ar = createArLayer(cameraPane, { filter: (p) => !hidden.has(p.id) });
   const airLayer = createAircraftLayer(cameraPane);
   cameraPane.append(hud.root);
+  createCaptureButton(cameraPane, {
+    style: { right: 'calc(var(--sar) + 12px)', bottom: '128px' },
+    onCapture: () => capture(),
+  });
 
   const navCard = el('div', { class: 'nav-card hidden', 'data-testid': 'nav-card' });
   const measureWrap = el('div', { class: 'measure-wrap hidden', 'data-testid': 'measure-wrap' });
@@ -239,11 +249,34 @@ export function mountApp(root: HTMLElement): void {
       locksSheet.render();
     },
   });
-  const moreSheet = new MoreSheet(
-    () => settingsSheet.show(),
-    () => openTri(),
-    () => toggleMeasure(),
-  );
+  const gallery = getGallery();
+  const gallerySheet = createGallerySheet(document.body, {
+    gallery,
+    onToast: (m) => toast(m),
+    onShowOnMap(meta) {
+      if (!meta.target) return;
+      gallerySheet.close();
+      if (view === 'camera') {
+        view = 'split';
+        applyView();
+      }
+      map?.showShotMarker({ lat: meta.target.lat, lon: meta.target.lon });
+    },
+  });
+  const horizonSheet = new HorizonSheet({
+    load: (onProgress) => ensureHorizon(onProgress),
+    getView: () => ({ heading: correctedPose(orientation.state)?.heading ?? orientation.state.heading ?? 0, pois }),
+    onClose() {
+      if (!settings.showSkyline) horizonJob?.ctl.abort();
+    },
+  });
+  const moreSheet = new MoreSheet({
+    settings: () => settingsSheet.show(),
+    tri: () => openTri(),
+    measure: () => toggleMeasure(),
+    gallery: () => void gallerySheet.open(),
+    horizon: () => horizonSheet.show(),
+  });
 
   // ---- feature panels ----
   const tri = createTriangulatePanel(root, {
@@ -304,7 +337,7 @@ export function mountApp(root: HTMLElement): void {
 
   const main = el('main', { class: 'main view-split hidden', 'data-testid': 'main' }, cameraPane, toolbar, mapPane);
   const start = buildStartScreen(() => void onStart());
-  root.append(start, main, settingsSheet.root, locksSheet.root, moreSheet.root, rotateOverlay);
+  root.append(start, main, settingsSheet.root, locksSheet.root, moreSheet.root, horizonSheet.root, rotateOverlay);
 
   // ---- POIs ----
   const poiService = createPoiService({ elevationAt: (la, lo) => terrain.getElevation(la, lo, 12) });
@@ -368,6 +401,53 @@ export function mountApp(root: HTMLElement): void {
     dirty = true;
   }
 
+  // ---- horizon ----
+  // Separate terrain cache: a 60 km skyline touches far more tiles than the 64-tile raycast LRU holds.
+  let horizonTerrain: Terrain | null = null;
+  let horizon: HorizonProfile | null = null;
+  let horizonJob: { ctl: AbortController; at: LatLon; promise: Promise<HorizonProfile | null> } | null = null;
+  const horizonListeners = new Set<(f: number) => void>();
+
+  /** Lazily computes the skyline (cached; recomputed after moving > 500 m). Never called on startup. */
+  function ensureHorizon(onProgress?: (f: number) => void): Promise<HorizonProfile | null> {
+    const here = pos ? { lat: pos.lat, lon: pos.lon } : null;
+    if (!here) return Promise.resolve(null);
+    if (horizon && haversine({ lat: horizon.lat, lon: horizon.lon }, here) <= HORIZON_MOVE_M) return Promise.resolve(horizon);
+    if (onProgress) horizonListeners.add(onProgress);
+    if (horizonJob && !horizonJob.ctl.signal.aborted && haversine(horizonJob.at, here) <= HORIZON_MOVE_M) {
+      const job = horizonJob.promise;
+      return job.finally(() => onProgress && horizonListeners.delete(onProgress));
+    }
+    horizonJob?.ctl.abort();
+    const ctl = new AbortController();
+    const t = (horizonTerrain ??= new Terrain(undefined, { maxTiles: 128 }));
+    const promise = (async () => {
+      const ground = groundElev !== null && groundAt && haversine(groundAt, here) < 25 ? groundElev : await t.getElevation(here.lat, here.lon, 12);
+      const h = await computeHorizon({
+        lat: here.lat,
+        lon: here.lon,
+        eyeElev: ground + settings.eyeHeight,
+        sampler: terrainSampler(t),
+        signal: ctl.signal,
+        onProgress: (f) => horizonListeners.forEach((fn) => fn(f)),
+      });
+      horizon = h;
+      dirty = true;
+      return h;
+    })();
+    const job = { ctl, at: here, promise };
+    horizonJob = job;
+    void promise
+      .catch((e: unknown) => {
+        if (!(e instanceof DOMException && e.name === 'AbortError') && settings.showSkyline) toast("Couldn't compute skyline", 'warn');
+      })
+      .finally(() => {
+        if (horizonJob === job) horizonJob = null;
+        if (onProgress) horizonListeners.delete(onProgress);
+      });
+    return promise;
+  }
+
   // ---- aircraft ----
   let airCtl: AircraftController | null = null;
   let airProxy = '';
@@ -428,6 +508,9 @@ export function mountApp(root: HTMLElement): void {
     saveSettings(settings);
     estimator.invalidate();
     sky.setVisible(settings.showSky);
+    skyline.setVisible(settings.showSkyline);
+    if (settings.showSkyline) void ensureHorizon().catch(() => undefined);
+    else if (horizonSheet.root.classList.contains('hidden')) horizonJob?.ctl.abort();
     const poiChanged = settings.showPois !== prevShowPois || settings.eyeHeight !== prevEyeHeight;
     prevShowPois = settings.showPois;
     prevEyeHeight = settings.eyeHeight;
@@ -516,6 +599,62 @@ export function mountApp(root: HTMLElement): void {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  /** Shutter: snapshot of video + sky + currently rendered labels, geotagged, stored in the gallery. */
+  async function capture(): Promise<void> {
+    const o = orientation.state;
+    const cp = correctedPose(o);
+    if (!pos) {
+      toast('Waiting for a GPS fix', 'warn');
+      return;
+    }
+    const paneRect = cameraPane.getBoundingClientRect();
+    const labels: CaptureLabel[] = [];
+    const place = (node: Element, text: string, sub: string | undefined, kind: CaptureLabel['kind']): void => {
+      const r = node.getBoundingClientRect();
+      if (r.width === 0 || r.right < paneRect.left || r.left > paneRect.right || r.bottom < paneRect.top || r.top > paneRect.bottom) return;
+      labels.push({ x: r.left - paneRect.left, y: r.top - paneRect.top, text, sub, kind });
+    };
+    // One-off DOM read at capture time only.
+    for (const pill of cameraPane.querySelectorAll('.pt-ar-pill')) {
+      if ((pill.closest('.pt-ar-item') as HTMLElement | null)?.style.display === 'none') continue;
+      place(pill, pill.firstChild?.textContent ?? '', pill.querySelector('small')?.textContent ?? undefined, 'poi');
+    }
+    for (const lab of cameraPane.querySelectorAll('.pt-air-label')) {
+      if ((lab as HTMLElement).style.display === 'none') continue;
+      place(lab, lab.querySelector('.pt-air-cs')?.textContent?.trim() ?? '', lab.querySelector('.pt-air-sub')?.textContent ?? undefined, 'aircraft');
+    }
+    const t = currentTarget();
+    const u = t?.uncertainty;
+    const shot = await takeCapture({
+      video,
+      width: Math.round(paneRect.width),
+      height: Math.round(paneRect.height),
+      layers: { skyCanvas: settings.showSky ? cameraPane.querySelector<HTMLCanvasElement>('.pt-sky-canvas') : null, labels },
+      info: {
+        me: { lat: pos.lat, lon: pos.lon, ...(pos.altitude !== null && pos.altitude !== undefined ? { altM: pos.altitude } : {}) },
+        ...(t && t.method !== 'none'
+          ? {
+              target: {
+                lat: t.lat,
+                lon: t.lon,
+                distanceM: t.distance,
+                ...(u ? { nearM: u.nearDist, farM: u.farOpen ? undefined : u.farDist } : {}),
+                method: t.method,
+                ...(t.method !== 'manual' ? { elevationM: t.elevation } : {}),
+              },
+            }
+          : {}),
+        heading: cp?.heading ?? o.heading ?? 0,
+        pitch: cp?.pitch ?? o.pitch ?? 0,
+        time: Date.now(),
+      },
+    }, gallery).catch((e: unknown) => {
+      toast(`Capture failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
+      return null;
+    });
+    if (shot) toast('Saved to gallery');
   }
 
   function lock(): void {
@@ -787,6 +926,10 @@ export function mountApp(root: HTMLElement): void {
     const pose = { lat: pos.lat, lon: pos.lon, eyeElev: e, ...cp };
     lastPose = pose;
     if (settings.showSky) sky.update(pose, cam, new Date());
+    if (settings.showSkyline) {
+      if (!horizonJob && (!horizon || haversine({ lat: horizon.lat, lon: horizon.lon }, pos) > HORIZON_MOVE_M)) void ensureHorizon().catch(() => undefined);
+      if (horizon) skyline.update({ heading: cp.heading, pitch: cp.pitch, roll: cp.roll }, cam, horizon);
+    }
     ar.update(pose, cam, settings.showPois ? pois : []);
     if (settings.showAircraft) {
       airLayer.setObserver({ lat: pos.lat, lon: pos.lon, eyeElev: e });

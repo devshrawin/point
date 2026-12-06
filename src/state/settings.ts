@@ -17,6 +17,8 @@ export interface Settings {
   showSky: boolean;
   /** Show live aircraft (polls adsb.lol). */
   showAircraft: boolean;
+  /** Draw the computed terrain skyline over the camera (computes the horizon on demand). */
+  showSkyline: boolean;
   /** CORS proxy for ADS-B data (see proxy/README.md); empty = direct providers only. */
   aircraftProxy: string;
 }
@@ -31,6 +33,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showPois: true,
   showSky: true,
   showAircraft: false,
+  showSkyline: false,
   aircraftProxy: (import.meta.env.VITE_AIRCRAFT_PROXY as string | undefined) ?? '',
 };
 

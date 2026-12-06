@@ -12,6 +12,8 @@ Aim your phone at anything. See it on the map. Point reads GPS, compass heading 
 - **Triangulation**: take bearings from two or more spots to fix a target by intersection (with an error ellipse).
 - **Pins**: lock targets, navigate to them with an arrow and distance, share a link, export GeoJSON or KML.
 - **Aircraft** (optional): live ADS-B traffic as labels and map markers, via a small CORS proxy you deploy yourself.
+- **Capture**: shutter button on the camera takes a geotagged snapshot (video, sky, labels, crosshair, info bar) saved as a JPEG with EXIF GPS in an on-device gallery (More > Gallery) with share, download and show-on-map.
+- **Horizon**: More > Horizon & sunset shows a 360 degree terrain skyline strip with sun/moon paths, peak names and sunrise/sunset behind ridges. An optional skyline overlay (Settings) draws the ridge line on the camera as a heading calibration aid. Computed on demand only.
 - **Helpers**: figure-8 compass calibration banner, one-time first-run hint, short toasts that stay clear of the crosshair.
 
 ## Run
