@@ -155,7 +155,8 @@ try {
 
     await setRange(page, 'debug-heading', 90);
     await setRange(page, 'debug-pitch', 0);
-    await page.waitForFunction(() => /terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    // Flat ground gives a curvature-horizon hit at ~4.8 km; wait for the ridge (~3.0 km) instead.
+    await page.waitForFunction(() => /^3\.0\d km · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
     assert.match(await text(page, 'hud-heading'), /^90° E$/);
     assert.match(await text(page, 'hud-pitch'), /^\+0\.0°$/);
     const target = await text(page, 'hud-target');
@@ -196,7 +197,7 @@ try {
     const { context, page } = await openApp(browser, base, 'flat');
     await setRange(page, 'debug-heading', 10);
     await setRange(page, 'debug-pitch', -1);
-    await page.waitForFunction(() => /terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    await page.waitForFunction(() => /^\d+ m · terrain/.test(document.querySelector('[data-testid="hud-target"]').textContent));
     const t = await text(page, 'hud-target');
     const m = /^(\d+) m · terrain/.exec(t);
     assert.ok(m, `flat target format: ${t}`);

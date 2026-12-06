@@ -49,7 +49,7 @@ describe('project', () => {
   });
   it('roll rotates the world', () => {
     // device rolled 90deg clockwise: a target above the horizon appears to the left
-    const r = project(0, 10, { heading: 0, pitch: 0, roll: 90 }, cam);
+    const r = project(0, 10, { heading: 0, pitch: 0, roll: -90 }, cam);
     expect(r.x).toBeLessThan(300);
   });
 });

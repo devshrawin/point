@@ -30,7 +30,7 @@ export interface Pose {
   heading: number;
   /** Camera axis elevation above horizon, degrees (up positive). */
   pitch: number;
-  /** Roll about the camera axis, degrees (positive = clockwise as seen from behind the device). */
+  /** Roll about the camera axis, degrees (positive = right edge up, as in src/sensors/pose.ts). */
   roll: number;
 }
 

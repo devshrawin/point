@@ -30,13 +30,14 @@ export interface Projection {
   screenAngle: number;
 }
 
-/** Pinhole projection of a (azimuth, elevation) direction. Roll positive = device rotated clockwise. */
+/** Pinhole projection of a (azimuth, elevation) direction. Roll positive = right edge up (counter-clockwise), matching src/sensors/pose.ts. */
 export function project(azDeg: number, elDeg: number, pose: Pose, cam: CameraInfo): Projection {
   const az = toRad(azDeg);
   const el = toRad(elDeg);
   const h = toRad(pose.heading);
   const p = toRad(pose.pitch);
-  const r = toRad(pose.roll);
+  // Internally use clockwise-positive roll.
+  const r = -toRad(pose.roll);
   // East, North, Up
   const d = [Math.sin(az) * Math.cos(el), Math.cos(az) * Math.cos(el), Math.sin(el)];
   const fwd = [Math.sin(h) * Math.cos(p), Math.cos(h) * Math.cos(p), Math.sin(p)];

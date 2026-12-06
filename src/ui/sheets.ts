@@ -13,7 +13,7 @@ export class Sheet {
       el('div', { class: 'sheet-panel' },
         el('div', { class: 'sheet-head' },
           el('h2', {}, title),
-          el('button', { class: 'btn', 'aria-label': 'Close', onclick: () => this.hide() }, 'Done'),
+          el('button', { class: 'btn', onclick: () => this.hide() }, 'Done'),
         ),
         this.body,
       ),
