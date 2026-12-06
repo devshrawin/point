@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { coverSourceRect, infoLines } from './compose';
-import { dmsRationals, insertExif, parseExif } from './exif';
-import { createGallery, createMemoryStore } from './gallery';
+import { describe, expect, it, vi } from 'vitest';
+import { clampCanvasSize, coverSourceRect, dataUrlToBlob, infoLines } from './compose';
+import { dmsRationals, encodeAscii, formatOffset, exifOffset, insertExif, parseExif } from './exif';
+import { createDbCache, createGallery, createMemoryStore, withFallback, type ShotStore } from './gallery';
 import type { CaptureInfo } from './types';
 
 // Minimal valid 1x1 JPEG.
@@ -114,5 +114,141 @@ describe('gallery', () => {
     const s = await g.add({ blob, thumbBlob: blob, meta: info() });
     await g.remove(s.id);
     expect(await g.list()).toEqual([]);
+  });
+});
+
+describe('exif mandatory tags', () => {
+  it('writes ExifVersion, resolution, UTC GPS date/time and offset', () => {
+    const t = Date.UTC(2024, 5, 7, 23, 59, 58);
+    const p = parseExif(insertExif(tiny(), info({ time: t })))!;
+    expect(p.exifVersion).toBe('0232');
+    expect(p.xResolution).toBe(72);
+    expect(p.yResolution).toBe(72);
+    expect(p.resolutionUnit).toBe(2);
+    expect(p.yCbCrPositioning).toBe(1);
+    expect(p.gps.dateStamp).toBe('2024:06:07');
+    expect(p.gps.timeStamp).toEqual([23, 59, 58]);
+    expect(p.offsetTimeOriginal).toBe(exifOffset(t));
+    expect(p.offsetTimeOriginal).toMatch(/^[+-]\d\d:\d\d$/);
+  });
+  it('formats offsets', () => {
+    expect(formatOffset(0)).toBe('+00:00');
+    expect(formatOffset(330)).toBe('+05:30');
+    expect(formatOffset(-210)).toBe('-03:30');
+  });
+  it('omits direction for NaN or unreliable heading', () => {
+    for (const over of [{ heading: NaN }, { headingUnreliable: true }]) {
+      const p = parseExif(insertExif(tiny(), info(over)))!;
+      expect(p.gps.dir).toBeUndefined();
+      expect(p.gps.dirRef).toBeUndefined();
+      expect(p.gps.lat).toBeCloseTo(47.3769, 4);
+    }
+  });
+  it('maps non-ASCII and NUL to ? ', () => {
+    expect(Array.from(encodeAscii('aé\u0000ü'))).toEqual([0x61, 0x3f, 0x3f, 0x3f, 0]);
+  });
+});
+
+describe('compose helpers', () => {
+  it('clamps canvas size to side and pixel limits', () => {
+    const a = clampCanvasSize(400, 800, 2);
+    expect(a).toMatchObject({ width: 800, height: 1600 });
+    const b = clampCanvasSize(5000, 3000, 2);
+    expect(b.width).toBeLessThanOrEqual(4096);
+    expect(b.height).toBeLessThanOrEqual(4096);
+    expect(b.width * b.height).toBeLessThanOrEqual(16_777_216);
+    const c = clampCanvasSize(4000, 4000, 2);
+    expect(c.width * c.height).toBeLessThanOrEqual(16_777_216);
+    expect(clampCanvasSize(1, 1, 0)).toMatchObject({ width: 1, height: 1 });
+  });
+  it('rejects non-JPEG data URLs', () => {
+    expect(() => dataUrlToBlob('data:image/png;base64,AAAA', 'image/jpeg')).toThrow();
+    expect(dataUrlToBlob('data:image/jpeg;base64,AAAA', 'image/jpeg').type).toBe('image/jpeg');
+  });
+  it('shows non-finite numbers as a dash', () => {
+    const l = infoLines(info({ heading: NaN, pitch: Infinity, me: { lat: NaN, lon: 1 } })).join('\n');
+    expect(l).not.toContain('NaN');
+    expect(l).not.toContain('Infinity');
+    expect(l).toContain('Heading – · Pitch –');
+  });
+});
+
+describe('gallery storage', () => {
+  const blob = new Blob(['x']);
+  it('evicts in a single store operation', async () => {
+    const inner = createMemoryStore();
+    const putEvict = vi.spyOn(inner, 'putEvict');
+    const del = vi.spyOn(inner, 'delete');
+    const g = createGallery(inner, 2);
+    for (let i = 0; i < 4; i++) await g.add({ blob, thumbBlob: blob, meta: info(), createdAt: i });
+    expect(putEvict).toHaveBeenCalledTimes(4);
+    expect(del).not.toHaveBeenCalled();
+    expect((await g.listSummaries()).map((s) => s.createdAt)).toEqual([3, 2]);
+    expect(Object.keys((await g.listSummaries())[0]!)).not.toContain('blob');
+  });
+  it('dbp cache resets on error/close and reopens', async () => {
+    let opens = 0;
+    const dbs: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+    const cache = createDbCache(async () => {
+      opens++;
+      if (opens === 1) throw new Error('boom');
+      const db = { close: vi.fn() };
+      dbs.push(db);
+      return db;
+    });
+    await expect(cache.get()).rejects.toThrow('boom');
+    const a = await cache.get();
+    expect(await cache.get()).toBe(a);
+    expect(opens).toBe(2);
+    cache.reset(a);
+    expect(a.close).toHaveBeenCalled();
+    const b = await cache.get();
+    expect(b).not.toBe(a);
+    cache.reset(a); // stale handle: must not drop the new one
+    expect(await cache.get()).toBe(b);
+  });
+  it('retries once then falls back to memory with persistent=false', async () => {
+    const mem = createMemoryStore();
+    let calls = 0;
+    let resets = 0;
+    const primary = {
+      ...mem,
+      persistent: true,
+      reset: () => void resets++,
+      putEvict: async () => {
+        calls++;
+        throw new Error('idb down');
+      },
+    } as unknown as ShotStore & { reset(): void };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const s = withFallback(primary, createMemoryStore());
+    const g = createGallery(s);
+    expect(g.persistent).toBe(true);
+    const shot = await g.add({ blob, thumbBlob: blob, meta: info() });
+    expect(calls).toBe(2);
+    expect(resets).toBe(2);
+    expect(g.persistent).toBe(false);
+    expect((await g.get(shot.id))?.id).toBe(shot.id);
+    warn.mockRestore();
+  });
+  it('recovers when the retry succeeds', async () => {
+    const mem = createMemoryStore();
+    let fail = true;
+    const primary = {
+      ...mem,
+      persistent: true,
+      reset: () => undefined,
+      putEvict: async (sh: Parameters<ShotStore['putEvict']>[0], m: number) => {
+        if (fail) {
+          fail = false;
+          throw new Error('closed');
+        }
+        return mem.putEvict(sh, m);
+      },
+    } as unknown as ShotStore & { reset(): void };
+    const g = createGallery(withFallback(primary, createMemoryStore()));
+    await g.add({ blob, thumbBlob: blob, meta: info() });
+    expect(g.persistent).toBe(true);
+    expect(await g.list()).toHaveLength(1);
   });
 });

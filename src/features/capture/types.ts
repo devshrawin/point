@@ -22,6 +22,8 @@ export interface CaptureInfo {
   };
   /** True heading, degrees clockwise from north. */
   heading: number;
+  /** True when the heading is known to be unreliable (e.g. uncalibrated compass); GPSImgDirection is then omitted. */
+  headingUnreliable?: boolean;
   pitch: number;
   /** Capture time (ms since epoch). */
   time: number;
@@ -43,3 +45,6 @@ export interface CaptureShot {
   createdAt: number;
   meta: CaptureMeta;
 }
+
+/** A shot without its full-size blob (what the gallery grid needs). */
+export type ShotSummary = Omit<CaptureShot, 'blob'>;

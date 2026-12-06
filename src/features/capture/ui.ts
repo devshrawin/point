@@ -1,6 +1,6 @@
-import { formatDistance } from './compose';
+import { fmtNum, formatDistance } from './compose';
 import type { Gallery } from './gallery';
-import type { CaptureMeta, CaptureShot } from './types';
+import type { CaptureMeta, CaptureShot, ShotSummary } from './types';
 
 const CSS = `
 .pt-cap-shutter{position:absolute;width:64px;height:64px;min-width:44px;min-height:44px;border-radius:50%;border:4px solid #fff;background:rgba(255,255,255,.25);padding:0;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;z-index:30}
@@ -48,8 +48,10 @@ function h<K extends keyof HTMLElementTagNameMap>(
 }
 
 export interface CaptureButtonDeps {
-  /** Called on tap. Throwing/rejecting re-enables the button. */
+  /** Called on tap. Throwing/rejecting re-enables the button and is reported via onError. */
   onCapture: () => void | Promise<void>;
+  /** Receives errors thrown/rejected by onCapture. Defaults to console.error. */
+  onError?: (err: unknown) => void;
   /** Optional CSS positioning, e.g. { right: '16px', bottom: '120px' }. */
   style?: Partial<CSSStyleDeclaration>;
 }
@@ -77,7 +79,13 @@ export function createCaptureButton(container: HTMLElement, deps: CaptureButtonD
     flash();
     Promise.resolve()
       .then(() => deps.onCapture())
-      .catch(() => undefined)
+      .catch((err: unknown) => {
+        try {
+          (deps.onError ?? ((e: unknown) => console.error('Capture failed', e)))(err);
+        } catch (e) {
+          console.error('Capture onError handler threw', e);
+        }
+      })
       .finally(() => {
         btn.disabled = false;
       });
@@ -152,16 +160,29 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
     return u;
   };
 
+  // Async guard: every await in showGrid/showFull re-checks that it is still the latest
+  // render and that the sheet is open, so slow IndexedDB reads cannot repaint a closed
+  // sheet or overwrite a newer view (and object URLs are never created for stale renders).
+  let gen = 0;
+  let isOpen = false;
+  const toast = (msg: string): void => deps.onToast?.(msg);
+  const fail = (what: string, e: unknown): void => {
+    console.error(what, e);
+    toast(`${what}: ${e instanceof Error ? e.message : String(e)}`);
+  };
+
   const close = (): void => {
+    gen++;
+    isOpen = false;
     root.classList.remove('pt-cap-open');
     root.replaceChildren();
     revoke();
   };
 
   const metaLines = (m: CaptureMeta): string[] => {
-    const l = [new Date(m.time).toLocaleString()];
-    if (m.target) l.push(`Target ${formatDistance(m.target.distanceM)} · ${m.target.method} · ${m.target.lat.toFixed(5)}, ${m.target.lon.toFixed(5)}`);
-    l.push(`You ${m.me.lat.toFixed(5)}, ${m.me.lon.toFixed(5)} · heading ${m.heading.toFixed(0)}°`);
+    const l = [Number.isFinite(m.time) ? new Date(m.time).toLocaleString() : '–'];
+    if (m.target) l.push(`Target ${formatDistance(m.target.distanceM)} · ${m.target.method} · ${fmtNum(m.target.lat, 5)}, ${fmtNum(m.target.lon, 5)}`);
+    l.push(`You ${fmtNum(m.me.lat, 5)}, ${fmtNum(m.me.lon, 5)} · heading ${fmtNum(m.heading, 0, '°')}`);
     return l;
   };
 
@@ -173,7 +194,7 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
     return head;
   };
 
-  const showFull = (shot: CaptureShot): void => {
+  const renderFull = (shot: CaptureShot): void => {
     revoke();
     root.replaceChildren();
     const full = h('div', 'pt-cap-full');
@@ -187,24 +208,67 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
       b.addEventListener('click', fn);
       actions.appendChild(b);
     };
-    mk('Share', () => void share(shot));
-    mk('Download', () => download(shot));
+    mk('Share', () => void share(shot).catch((e: unknown) => fail('Share failed', e)));
+    mk('Download', () => {
+      try {
+        download(shot);
+      } catch (e) {
+        fail('Download failed', e);
+      }
+    });
     if (deps.onShowOnMap && shot.meta.target) mk('Show on map', () => deps.onShowOnMap?.(shot.meta, shot));
     mk('Delete', () => {
-      void deps.gallery.remove(shot.id).then(() => {
-        deps.onToast?.('Deleted');
-        return showGrid();
-      });
+      void deps.gallery
+        .remove(shot.id)
+        .then(() => {
+          toast('Deleted');
+          return showGrid();
+        })
+        .catch((e: unknown) => fail('Delete failed', e));
     }, 'pt-cap-danger');
     full.append(img, meta, actions);
     root.append(header('Capture', () => void showGrid(), 'Back'), full);
   };
 
+  async function showFull(summary: ShotSummary): Promise<void> {
+    const my = ++gen;
+    let shot: CaptureShot | undefined;
+    try {
+      shot = await deps.gallery.get(summary.id);
+    } catch (e) {
+      if (my === gen && isOpen) fail('Could not open capture', e);
+      return;
+    }
+    if (my !== gen || !isOpen) return;
+    if (!shot) {
+      toast('Capture no longer exists');
+      return showGrid();
+    }
+    renderFull(shot);
+  }
+
   async function showGrid(): Promise<void> {
-    const shots = await deps.gallery.list();
+    const my = ++gen;
+    let shots: ShotSummary[];
+    try {
+      shots = await deps.gallery.listSummaries();
+    } catch (e) {
+      if (my === gen && isOpen) {
+        fail('Could not load captures', e);
+        revoke();
+        root.replaceChildren();
+        root.appendChild(header('Captures', close, 'Close'));
+        root.appendChild(h('div', 'pt-cap-empty', 'Captures could not be loaded.'));
+      }
+      return;
+    }
+    if (my !== gen || !isOpen) return;
     revoke();
     root.replaceChildren();
     root.appendChild(header(`Captures (${shots.length})`, close, 'Close'));
+    if (deps.gallery.persistent === false) {
+      root.appendChild(h('div', 'pt-cap-empty', 'Storage unavailable: captures are kept in memory only and will be lost on reload.'));
+    }
     if (!shots.length) {
       root.appendChild(h('div', 'pt-cap-empty', 'No captures yet.'));
       return;
@@ -215,7 +279,7 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
       const img = h('img', undefined, undefined, { alt: '', loading: 'lazy' });
       img.src = objUrl(s.thumbBlob);
       b.appendChild(img);
-      b.addEventListener('click', () => showFull(s));
+      b.addEventListener('click', () => void showFull(s));
       grid.appendChild(b);
     }
     root.appendChild(grid);
@@ -223,6 +287,7 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
 
   return {
     async open() {
+      isOpen = true;
       root.classList.add('pt-cap-open');
       await showGrid();
     },

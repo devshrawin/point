@@ -7,7 +7,8 @@ const ASCII = 2;
 const SHORT = 3;
 const LONG = 4;
 const RATIONAL = 5;
-const TYPE_SIZE: Record<number, number> = { [BYTE]: 1, [ASCII]: 1, [SHORT]: 2, [LONG]: 4, [RATIONAL]: 8 };
+const UNDEFINED = 7;
+const TYPE_SIZE: Record<number, number> = { [BYTE]: 1, [ASCII]: 1, [SHORT]: 2, [LONG]: 4, [RATIONAL]: 8, [UNDEFINED]: 1 };
 
 interface Entry {
   tag: number;
@@ -16,11 +17,25 @@ interface Entry {
   data: Uint8Array;
 }
 
-const ascii = (tag: number, s: string): Entry => {
+/** NUL-terminated 7-bit ASCII; anything outside 0x01..0x7f (incl. NUL, non-ASCII) becomes '?'. */
+export function encodeAscii(s: string): Uint8Array {
   const data = new Uint8Array(s.length + 1);
-  for (let i = 0; i < s.length; i++) data[i] = s.charCodeAt(i) & 0x7f || 0x3f;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    data[i] = c > 0 && c < 0x80 ? c : 0x3f;
+  }
+  return data;
+}
+const ascii = (tag: number, s: string): Entry => {
+  const data = encodeAscii(s);
   return { tag, type: ASCII, count: data.length, data };
 };
+const short = (tag: number, v: number): Entry => {
+  const data = new Uint8Array(2);
+  new DataView(data.buffer).setUint16(0, v, true);
+  return { tag, type: SHORT, count: 1, data };
+};
+const undef = (tag: number, b: number[]): Entry => ({ tag, type: UNDEFINED, count: b.length, data: Uint8Array.from(b) });
 const bytes = (tag: number, b: number[]): Entry => ({ tag, type: BYTE, count: b.length, data: Uint8Array.from(b) });
 const rationals = (tag: number, vals: Array<[number, number]>): Entry => {
   const data = new Uint8Array(vals.length * 8);
@@ -41,6 +56,27 @@ const pad2 = (n: number): string => String(n).padStart(2, '0');
 export function exifDateTime(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}:${pad2(d.getMonth() + 1)}:${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+/** "+HH:MM" for an offset in minutes east of UTC (OffsetTimeOriginal format). */
+export function formatOffset(minutesEast: number): string {
+  const m = Math.round(minutesEast);
+  const a = Math.abs(m);
+  return `${m < 0 ? '-' : '+'}${pad2(Math.floor(a / 60))}:${pad2(a % 60)}`;
+}
+/** Local timezone offset at `ms` as "+HH:MM". */
+export function exifOffset(ms: number): string {
+  return formatOffset(-new Date(ms).getTimezoneOffset());
+}
+/** UTC date "YYYY:MM:DD" (GPSDateStamp). */
+export function gpsDateStamp(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}:${pad2(d.getUTCMonth() + 1)}:${pad2(d.getUTCDate())}`;
+}
+/** UTC time as [h, m, s] (GPSTimeStamp). */
+export function gpsTimeParts(ms: number): [number, number, number] {
+  const d = new Date(ms);
+  return [d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()];
 }
 
 /** Degrees to [deg, min, sec] rationals (seconds with 1e-4 precision). */
@@ -102,13 +138,34 @@ export function buildTiff(info: CaptureInfo): Uint8Array {
   if (me.altM != null && Number.isFinite(me.altM)) {
     gps.push(bytes(0x0005, [me.altM < 0 ? 1 : 0]), rationals(0x0006, [[Math.round(Math.abs(me.altM) * 100), 100]]));
   }
-  const dir = ((info.heading % 360) + 360) % 360;
-  gps.push(ascii(0x0010, 'T'), rationals(0x0011, [[Math.round(dir * 100), 100]]));
+  // Direction only when the heading is a real, trustworthy number.
+  if (Number.isFinite(info.heading) && !info.headingUnreliable) {
+    const dir = ((info.heading % 360) + 360) % 360;
+    gps.push(ascii(0x0010, 'T'), rationals(0x0011, [[Math.round(dir * 100), 100]]));
+  }
+  // GPS date/time are UTC by spec.
+  const [uh, um, us] = gpsTimeParts(info.time);
+  gps.push(
+    rationals(0x0007, [
+      [uh, 1],
+      [um, 1],
+      [us, 1],
+    ]),
+    ascii(0x001d, gpsDateStamp(info.time)),
+  );
 
-  const exif: Entry[] = [ascii(0x9003, exifDateTime(info.time))];
+  const exif: Entry[] = [
+    undef(0x9000, [0x30, 0x32, 0x33, 0x32]), // ExifVersion "0232"
+    ascii(0x9003, exifDateTime(info.time)),
+    ascii(0x9011, exifOffset(info.time)),
+  ];
   const ifd0: Entry[] = [
     ascii(0x010e, desc),
+    rationals(0x011a, [[72, 1]]),
+    rationals(0x011b, [[72, 1]]),
+    short(0x0128, 2),
     ascii(0x0131, 'Point'),
+    short(0x0213, 1),
     long(0x8769, 0),
     long(0x8825, 0),
   ];
@@ -162,7 +219,17 @@ export interface ParsedExif {
   description?: string;
   software?: string;
   dateTimeOriginal?: string;
+  offsetTimeOriginal?: string;
+  exifVersion?: string;
+  xResolution?: number;
+  yResolution?: number;
+  resolutionUnit?: number;
+  yCbCrPositioning?: number;
   gps: {
+    /** GPSDateStamp "YYYY:MM:DD" (UTC). */
+    dateStamp?: string;
+    /** GPSTimeStamp [h, m, s] (UTC). */
+    timeStamp?: [number, number, number];
     latRef?: string;
     lat?: number;
     lonRef?: string;
@@ -210,8 +277,19 @@ function parseTiff(t: Uint8Array): ParsedExif | null {
   const res: ParsedExif = { gps: {} };
   res.description = str(ifd0.get(0x010e));
   res.software = str(ifd0.get(0x0131));
+  const u16 = (e?: { off: number }): number | undefined => (e ? dv.getUint16(e.off, true) : undefined);
+  res.xResolution = ifd0.has(0x011a) ? rat(ifd0.get(0x011a)!, 0) : undefined;
+  res.yResolution = ifd0.has(0x011b) ? rat(ifd0.get(0x011b)!, 0) : undefined;
+  res.resolutionUnit = u16(ifd0.get(0x0128));
+  res.yCbCrPositioning = u16(ifd0.get(0x0213));
   const ex = ifd0.get(0x8769);
-  if (ex) res.dateTimeOriginal = str(readIfd(dv.getUint32(ex.off, true)).get(0x9003));
+  if (ex) {
+    const ei = readIfd(dv.getUint32(ex.off, true));
+    res.dateTimeOriginal = str(ei.get(0x9003));
+    res.offsetTimeOriginal = str(ei.get(0x9011));
+    const ev = ei.get(0x9000);
+    if (ev) res.exifVersion = String.fromCharCode(...t.subarray(ev.off, ev.off + ev.count));
+  }
   const g = ifd0.get(0x8825);
   if (g) {
     const gi = readIfd(dv.getUint32(g.off, true));
@@ -227,6 +305,9 @@ function parseTiff(t: Uint8Array): ParsedExif | null {
     res.gps.dirRef = str(gi.get(0x10));
     const d = gi.get(0x11);
     if (d) res.gps.dir = rat(d, 0);
+    res.gps.dateStamp = str(gi.get(0x1d));
+    const ts = gi.get(0x07);
+    if (ts) res.gps.timeStamp = [rat(ts, 0), rat(ts, 1), rat(ts, 2)];
   }
   return res;
 }
