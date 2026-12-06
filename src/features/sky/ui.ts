@@ -43,6 +43,7 @@ export function createHeightPanel(container: HTMLElement, deps: HeightPanelDeps)
   const root = el('div', 'pt-sky-panel pt-sky-height');
   const title = el('div', 'pt-sky-title', 'Measure height');
   const msg = el('div', 'pt-sky-msg');
+  msg.setAttribute('role', 'status');
   const row = el('div', 'pt-sky-row');
   const main = el('button', 'pt-sky-btn');
   const aux = el('button', 'pt-sky-btn pt-sky-secondary', 'Reset');
@@ -127,6 +128,7 @@ export function createSunCalibrateButton(container: HTMLElement, deps: SunCalibr
   body.hidden = true;
   const warn = el('div', 'pt-sky-warn', SUN_SAFETY_WARNING);
   const msg = el('div', 'pt-sky-msg');
+  msg.setAttribute('role', 'status');
   const row = el('div', 'pt-sky-row');
   const go = el('button', 'pt-sky-btn', 'Capture');
   const cancel = el('button', 'pt-sky-btn pt-sky-secondary', 'Cancel');

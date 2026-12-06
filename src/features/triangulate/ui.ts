@@ -1,3 +1,4 @@
+import { trapDialog, type DialogHandle } from '../../ui/a11y';
 import { createSession, stepText } from './session';
 import type { Sighting, Snapshot, TriResult, TriSession } from './session';
 import { ellipseRing } from './intersect';
@@ -76,10 +77,12 @@ export function resultToGeoJSON(sightings: Sighting[], r: TriResult): GeoJSONFea
 }
 
 const CSS = `
-.pt-tri-sheet{position:fixed;left:0;right:0;bottom:0;z-index:50;background:rgba(18,20,24,.96);color:#f2f4f7;
+.pt-tri-sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.pt-tri-sheet{visibility:hidden;position:fixed;left:0;right:0;bottom:0;z-index:50;background:rgba(18,20,24,.96);color:#f2f4f7;
  border-radius:16px 16px 0 0;padding:12px 16px calc(14px + env(safe-area-inset-bottom));font:14px/1.35 system-ui,sans-serif;
- box-shadow:0 -4px 20px rgba(0,0,0,.4);transform:translateY(100%);transition:transform .2s ease;max-height:60vh;overflow:auto}
-.pt-tri-sheet.pt-tri-open{transform:translateY(0)}
+ box-shadow:0 -4px 20px rgba(0,0,0,.4);transform:translateY(100%);transition:transform .2s ease,visibility 0s .2s;max-height:60vh;overflow:auto}
+.pt-tri-sheet.pt-tri-open{transform:translateY(0);visibility:visible;transition-delay:0s}
+@media(prefers-reduced-motion:reduce){.pt-tri-sheet{transition:none}.pt-tri-arrow svg{transition:none}}
 .pt-tri-close{position:absolute;right:8px;top:6px;width:44px;height:44px;border:0;background:none;color:#f2f4f7;font-size:24px}
 .pt-tri-handle{width:36px;height:4px;border-radius:2px;background:#555;margin:0 auto 8px}
 .pt-tri-step{margin-right:44px;font-size:15px;font-weight:600;margin-bottom:8px}
@@ -90,7 +93,7 @@ const CSS = `
 .pt-tri-cell span{font-size:11px;color:#9aa4b2}
 .pt-tri-good b{color:#5fd68a}.pt-tri-bad b{color:#ffb84d}
 .pt-tri-row{display:flex;gap:8px;flex-wrap:wrap}
-.pt-tri-btn{flex:1;min-width:90px;border:0;border-radius:10px;padding:12px;background:#2f6fed;color:#fff;font:inherit;font-weight:600}
+.pt-tri-btn{flex:1;min-width:90px;min-height:44px;border:0;border-radius:10px;padding:12px;background:#2a62d6;color:#fff;font:inherit;font-weight:600}
 .pt-tri-btn.pt-tri-alt{background:#2c313a}
 .pt-tri-btn:disabled{opacity:.45}
 .pt-tri-result{background:#1c2a22;border-radius:10px;padding:10px 12px;margin-bottom:10px}
@@ -127,16 +130,23 @@ export function createTriangulatePanel(container: HTMLElement, deps: PanelDeps):
   injectCss();
   const session = deps.session ?? createSession();
   const root = el('div', 'pt-tri-sheet');
-  root.append(el('div', 'pt-tri-handle'));
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+  root.setAttribute('aria-labelledby', 'pt-tri-title');
+  const title = el('h2', 'pt-tri-sr', 'Triangulate');
+  title.id = 'pt-tri-title';
+  root.append(title, el('div', 'pt-tri-handle'));
+  root.lastElementChild!.setAttribute('aria-hidden', 'true');
   const closeBtn = el('button', 'pt-tri-close', '×');
   closeBtn.type = 'button';
-  closeBtn.setAttribute('aria-label', 'Close');
+  closeBtn.setAttribute('aria-label', 'Close triangulation');
   root.append(closeBtn);
   const body = el('div', 'pt-tri-body');
   root.append(body);
   container.append(root);
 
   let isOpen = false;
+  let dialog: DialogHandle | null = null;
   let destroyed = false;
   let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -281,6 +291,7 @@ export function createTriangulatePanel(container: HTMLElement, deps: PanelDeps):
     }
     body.append(row);
     view = v;
+    if (isOpen && !root.contains(document.activeElement)) dialog?.refocus(); // the focused button was just replaced
   };
 
   const render = (s: Snapshot): void => {
@@ -293,12 +304,15 @@ export function createTriangulatePanel(container: HTMLElement, deps: PanelDeps):
   const open = (): void => {
     isOpen = true;
     root.classList.add('pt-tri-open');
+    dialog ??= trapDialog(root, close);
     syncPolling();
     if (timer === null) pollPose();
   };
   const close = (): void => {
     isOpen = false;
     root.classList.remove('pt-tri-open');
+    dialog?.release();
+    dialog = null;
     syncPolling();
   };
   closeBtn.addEventListener('click', close);
