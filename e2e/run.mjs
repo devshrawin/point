@@ -166,12 +166,12 @@ async function openApp(browser, base, scenario, { shot = false, hash = '', setti
   }
   const page = await context.newPage();
   const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('pageerror', (e) => { errors.push(e.message); if (process.env.E2E_VERBOSE) console.log('PAGEERROR', e.message); });
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await page.goto(`${base}?debug=1${hash}`);
   await page.locator('[data-testid="start-screen"]').waitFor();
   await page.locator('[data-testid="start-button"]').click();
-  await page.locator('[data-testid="hud"]').waitFor({ state: 'attached' });
+  await page.locator('[data-testid="hud"]').waitFor();
   return { context, page, errors, requests, shot };
 }
 
@@ -271,10 +271,10 @@ try {
 
   // Scenario 3: AR POIs, sky, aircraft, POI target, pins (flat terrain).
   {
-    const { context, page, errors } = await openApp(browser, base, 'flat', { settings: { aircraftProxy: 'https://proxy.test' } });
+    const { context, page, errors, requests } = await openApp(browser, base, 'flat', { settings: { aircraftProxy: 'https://proxy.test' } });
     fs.mkdirSync(SHOT_DIR, { recursive: true });
     await setRange(page, 'debug-heading', 0);
-    await setRange(page, 'debug-pitch', 0);
+    await setRange(page, 'debug-pitch', 15); // peaks sit ~26 deg up; keep labels away from the top edge
 
     // POI label visible in the camera pane when aiming at the mock peak.
     const pill = page.locator('.pt-ar-pill', { hasText: 'Testhorn' });
@@ -282,7 +282,7 @@ try {
     const pane = await page.locator('.pane-camera').boundingBox();
     const pb = await pill.boundingBox();
     assert.ok(pb.x >= pane.x && pb.x + pb.width <= pane.x + pane.width && pb.y >= pane.y && pb.y + pb.height <= pane.y + pane.height, 'POI label inside camera pane');
-    assert.match(await pill.innerText(), /5\.0 km/, 'POI distance on label');
+    assert.match(await pill.innerText(), /5\.6 km/, 'POI slant distance on label');
 
     // Sky layer: canvas present, sized to the pane; toggle hides/shows it.
     const canvas = page.locator('.pt-sky-canvas');
@@ -353,7 +353,7 @@ try {
     const sheet = page.locator('.pt-tri-sheet.pt-tri-open');
     await sheet.waitFor();
     await sheet.getByRole('button', { name: 'Record sighting' }).click();
-    await sheet.getByText(/Record sighting 2|Walk sideways|Move further/).waitFor();
+    await sheet.getByRole('button', { name: 'Record sighting 2' }).waitFor();
     const mb = await page.locator('.maplibregl-canvas').boundingBox();
     const before = await text(page, 'debug-pos');
     await page.mouse.click(mb.x + mb.width / 2, mb.y + 14);
