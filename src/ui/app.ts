@@ -35,6 +35,7 @@ import { el, formatDistance } from './dom';
 import { Hud, type PoiTarget, type UiTarget } from './hud';
 import { LocksSheet, MoreSheet, SettingsSheet } from './sheets';
 import { buildStartScreen } from './start';
+import { showFirstRunHint } from './hint';
 import { toast } from './toast';
 
 type View = 'split' | 'map' | 'camera';
@@ -639,6 +640,7 @@ export function mountApp(root: HTMLElement): void {
     start.classList.add('hidden');
     main.classList.remove('hidden');
     document.body.classList.add('running');
+    showFirstRunHint(document.body, { lock: lockBtn, mode: modeBtn, more: moreBtn });
     map = new PointMap(mapEl);
     map.setLocks(locks);
     map.onFollow((f) => recenter.classList.toggle('hidden', f));

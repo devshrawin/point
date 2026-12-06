@@ -27,7 +27,7 @@ const CSS = `
 .pt-air-arrow{display:inline-block;margin-left:4px;transition:none}
 .pt-air-edge{position:absolute;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;pointer-events:none;will-change:transform}
 .pt-air-edge i{position:absolute;inset:0;display:block;font-style:normal;text-align:center;line-height:28px;font-size:18px;color:#7fd0ff;text-shadow:0 0 3px #000}
-.pt-air-edge b{position:absolute;left:50%;top:100%;transform:translateX(-50%);font-size:10px;font-weight:600;text-shadow:0 0 3px #000;white-space:nowrap}
+.pt-air-edge b{position:absolute;left:50%;top:100%;transform:translateX(-50%);font-size:11px;font-weight:600;text-shadow:0 0 3px #000;white-space:nowrap;background:rgba(8,12,18,.78);padding:1px 6px;border-radius:6px}
 .pt-air-card{position:absolute;left:8px;right:8px;bottom:8px;pointer-events:auto;padding:10px 12px;border-radius:10px;
  background:rgba(10,20,40,.92);border:1px solid rgba(120,200,255,.6);max-width:420px;margin:0 auto}
 .pt-air-card h3{margin:0 0 4px;font-size:15px}
@@ -227,6 +227,13 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
       e.el.style.transform = `translate(${pt.x.toFixed(1)}px,${pt.y.toFixed(1)}px)`;
       e.arrow.style.transform = `rotate(${((it.p.screenAngle * 180) / Math.PI).toFixed(0)}deg)`;
       e.txt.textContent = `${it.a.callsign ?? it.a.id.toUpperCase()} ${fmtDist(it.g.groundDist)}`;
+      // Keep the text label fully inside the pane (the arrow itself stays on the edge).
+      const hw = e.txt.offsetWidth / 2;
+      const cx = Math.max(hw + 6, Math.min(cam.width - hw - 6, pt.x));
+      e.txt.style.transform = `translateX(calc(-50% + ${(cx - pt.x).toFixed(1)}px))`;
+      const below = pt.y < cam.height / 2;
+      e.txt.style.top = below ? '100%' : 'auto';
+      e.txt.style.bottom = below ? 'auto' : '100%';
     }
   }
 

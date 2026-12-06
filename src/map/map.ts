@@ -59,7 +59,10 @@ export class PointMap {
             attribution: '© OpenStreetMap contributors',
           },
         },
-        layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
+        layers: [
+          { id: 'bg', type: 'background', paint: { 'background-color': '#0f1722' } },
+          { id: 'osm', type: 'raster', source: 'osm' },
+        ],
       },
       center: [0, 20],
       zoom: 2,
@@ -68,6 +71,9 @@ export class PointMap {
       pitchWithRotate: false,
     });
     this.map.touchZoomRotate.disableRotation();
+    // Compact attribution starts expanded on wide containers; keep it a small collapsed (i) button.
+    container.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
+    container.querySelector('.maplibregl-ctrl-attrib')?.removeAttribute('open');
     this.map.on('load', () => {
       this.addLayers();
       this.ready = true;

@@ -15,6 +15,41 @@ export interface PoiTarget {
 export type UiTarget = TargetEstimate | PoiTarget;
 import { compassPoint, el, formatDistance, signed } from './dom';
 
+/** "2.1–2.9 km" style range; unit is shown only once when both ends share it. */
+function rangeText(a: number, b: number): string {
+  const fa = formatDistance(a);
+  const fb = formatDistance(b);
+  const ua = fa.split(' ')[1];
+  return ua === fb.split(' ')[1] ? `${fa.split(' ')[0]}–${fb.split(' ')[0]}` : `${fa}–${fb}`;
+}
+
+/** Small animated figure-8 (CSS-animated dot along an SVG lemniscate). */
+function figure8(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 48 24');
+  svg.setAttribute('class', 'fig8');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  const d = 'M24 12 C24 2 4 2 4 12 C4 22 24 22 24 12 C24 2 44 2 44 12 C44 22 24 22 24 12 Z';
+  path.setAttribute('d', d);
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '2');
+  path.setAttribute('opacity', '0.45');
+  const dot = document.createElementNS(ns, 'circle');
+  dot.setAttribute('r', '3.2');
+  dot.setAttribute('fill', 'currentColor');
+  dot.setAttribute('class', 'fig8-dot');
+  const anim = document.createElementNS(ns, 'animateMotion');
+  anim.setAttribute('dur', '2.4s');
+  anim.setAttribute('repeatCount', 'indefinite');
+  anim.setAttribute('path', d);
+  dot.append(anim);
+  svg.append(path, dot);
+  return svg;
+}
+
 const LABELS: Record<number, string> = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
 
 export class Hud {
@@ -23,10 +58,24 @@ export class Hud {
   private readonly heading = el('span', { 'data-testid': 'hud-heading', text: '---' });
   private readonly pitch = el('span', { 'data-testid': 'hud-pitch', text: '---' });
   private readonly acc = el('span', { 'data-testid': 'hud-acc', text: '---' });
-  private readonly target = el('div', { class: 'target-readout', 'data-testid': 'hud-target', text: 'Waiting for GPS and compass…' });
+  private readonly targetMain = el('span', { class: 'tr-main', text: 'Waiting for GPS and compass…' });
+  private readonly targetRange = el('span', { class: 'tr-range' });
+  private readonly targetSub = el('div', { class: 'tr-sub' });
+  private readonly target = el('div', { class: 'target-readout', 'data-testid': 'hud-target' },
+    el('div', { class: 'tr-line' }, this.targetMain, this.targetRange),
+    el('span', { class: 'tr-sep', text: ' · ' }),
+    this.targetSub,
+  );
   /** Row under the readout for contextual buttons (POI lock / clear). */
   readonly actions = el('div', { class: 'hud-actions hidden', 'data-testid': 'hud-actions' });
-  readonly banner = el('div', { class: 'banner hidden', 'data-testid': 'calib-banner' });
+  private readonly bannerText = el('span', { class: 'banner-text' });
+  private readonly bannerFig = figure8();
+  readonly banner = el('div', { class: 'banner hidden', 'data-testid': 'calib-banner' },
+    this.bannerFig,
+    this.bannerText,
+    el('button', { class: 'banner-close', 'aria-label': 'Dismiss', 'data-testid': 'calib-dismiss', onclick: () => { this.bannerDismissed = true; this.banner.classList.add('hidden'); } }, '✕'),
+  );
+  private bannerDismissed = false;
   fov = 63;
 
   constructor() {
@@ -54,29 +103,39 @@ export class Hud {
     this.heading.textContent = o.heading === null ? '---' : `${Math.round(o.heading)}° ${compassPoint(o.heading)}`;
     this.pitch.textContent = o.pitch === null ? '---' : `${signed(o.pitch)}°`;
     this.acc.textContent = `±${Math.round(o.accuracyDeg)}°${o.source === 'manual' ? ' (manual)' : ''}`;
-    this.target.textContent = this.describe(o, t, haveFix);
+    const d = this.describe(o, t, haveFix);
+    this.targetMain.textContent = d.main;
+    this.targetRange.textContent = d.range;
+    this.targetSub.textContent = d.sub;
     this.target.dataset.method = t?.method ?? 'waiting';
-    const warn = o.needsCalibration
-      ? 'Compass needs calibration: wave your phone in a figure-8'
+    const calib = o.needsCalibration || (o.accuracyDeg > 20 && o.source !== 'manual');
+    const warn = calib
+      ? 'Move phone in a figure-8'
       : o.pitch !== null && Math.abs(o.pitch) > 80
         ? `Heading frozen: aim ${o.pitch > 0 ? 'lower' : 'higher'} (phone is nearly vertical)`
-      : o.accuracyDeg > 20 && o.source !== 'manual'
-        ? `Low compass accuracy (±${Math.round(o.accuracyDeg)}°): wave your phone in a figure-8`
-        : '';
-    this.banner.textContent = warn;
-    this.banner.classList.toggle('hidden', !warn);
+      : '';
+    if (!warn) this.bannerDismissed = false; // re-arm once the condition clears
+    this.bannerText.textContent = calib ? `Move phone in a figure-8 (compass ±${Math.round(o.accuracyDeg)}°)` : warn;
+    this.bannerFig.classList.toggle('hidden', !calib);
+    this.banner.classList.toggle('hidden', !warn || this.bannerDismissed);
     this.drawTape(o.heading);
   }
 
-  private describe(o: OrientationState, t: UiTarget | null, haveFix: boolean): string {
-    if (!haveFix) return 'Waiting for GPS…';
-    if (o.heading === null || o.pitch === null) return 'Waiting for compass…';
-    if (!t) return 'Computing…';
-    if (t.method === 'none') return 'No hit · sky / beyond 50 km';
-    if (t.method === 'poi') return `${formatDistance(t.distance)} · poi · ${t.name}`;
-    const parts = [formatDistance(t.distance), t.method === 'building' && t.buildingName ? `building: ${t.buildingName}` : t.method];
+  private describe(o: OrientationState, t: UiTarget | null, haveFix: boolean): { main: string; range: string; sub: string } {
+    const msg = (main: string) => ({ main, range: '', sub: '' });
+    if (!haveFix) return msg('Waiting for GPS…');
+    if (o.heading === null || o.pitch === null) return msg('Waiting for compass…');
+    if (!t) return msg('Computing…');
+    if (t.method === 'none') return msg('No hit · sky / beyond 50 km');
+    if (t.method === 'poi') return { main: formatDistance(t.distance), range: '', sub: `poi · ${t.name}` };
+    const u = t.uncertainty;
+    let range = '';
+    if (u && (u.farOpen || Math.abs(u.farDist - u.nearDist) > 1)) {
+      range = u.farOpen ? `(${formatDistance(u.nearDist)}+)` : `(${rangeText(u.nearDist, u.farDist)})`;
+    }
+    const parts = [t.method === 'building' && t.buildingName ? `building: ${t.buildingName}` : t.method];
     if (t.method === 'terrain') parts.push(`elev ${Math.round(t.elevation)} m`);
-    return parts.join(' · ');
+    return { main: formatDistance(t.distance), range, sub: parts.join(' · ') };
   }
 
   private drawTape(heading: number | null): void {
