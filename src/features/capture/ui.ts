@@ -302,6 +302,7 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
     async open() {
       isOpen = true;
       root.classList.add('pt-cap-open');
+      root.replaceChildren(header('Captures', close, 'Close')); // labelled + focusable immediately; the grid replaces it once loaded
       dialog ??= trapDialog(root, close);
       await showGrid();
     },

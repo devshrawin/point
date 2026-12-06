@@ -557,6 +557,143 @@ try {
     console.log('ok  identify scenario');
   }
 
+  // Scenario 7: accessibility smoke (no axe-core offline: small in-page checker + dialog keyboard behaviour).
+  {
+    const { context, page, errors } = await openApp(browser, base, 'flat', { settings: { aircraftProxy: 'https://proxy.test', aiIdentify: true } });
+    await setRange(page, 'debug-heading', 0);
+    await setRange(page, 'debug-pitch', 15);
+    await page.locator('.pt-ar-pill', { hasText: 'Testhorn' }).waitFor({ state: 'visible', timeout: 15000 });
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'en', '<html lang="en">');
+
+    // Accessible name for every button / [role=button] / input; dialogs labelled by real text.
+    const audit = () =>
+      page.evaluate(() => {
+        const textOf = (id) => (id ? document.getElementById(id)?.textContent?.trim() ?? '' : '');
+        const nameOf = (e) => {
+          const lb = (e.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(textOf).join(' ').trim();
+          if (lb) return lb;
+          const al = e.getAttribute('aria-label')?.trim();
+          if (al) return al;
+          if (e instanceof HTMLInputElement && ['button', 'submit', 'reset'].includes(e.type) && e.value) return e.value;
+          const lab = e.labels ? [...e.labels].map((l) => l.textContent?.trim() ?? '').join(' ').trim() : '';
+          if (lab) return lab;
+          if (!(e instanceof HTMLInputElement)) {
+            const t = e.textContent?.replace(/\s+/g, ' ').trim();
+            if (t) return t;
+          }
+          return e.getAttribute('title')?.trim() ?? '';
+        };
+        const describe = (e) => `${e.tagName.toLowerCase()}${e.id ? `#${e.id}` : ''}.${String(e.className).split(' ')[0]}[${e.dataset.testid ?? ''}]`;
+        const unnamed = [...document.querySelectorAll('button, [role="button"], input:not([type="hidden"]), select, textarea')].filter((e) => !nameOf(e)).map(describe);
+        const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+        const badDialogs = dialogs
+          .filter((d) => d.getClientRects().length > 0 && getComputedStyle(d).visibility !== 'hidden') // closed dialogs are display:none / visibility:hidden
+          .filter((d) => d.getAttribute('aria-modal') === null || !textOf(d.getAttribute('aria-labelledby') ?? ''))
+          .map(describe);
+        const unlabelledClosed = dialogs.filter((d) => !d.getAttribute('aria-labelledby') && !d.getAttribute('aria-label')).map(describe);
+        return { unnamed, badDialogs, unlabelledClosed, dialogCount: dialogs.length };
+      });
+    const clean = async (label) => {
+      const r = await audit();
+      assert.deepEqual(r.unnamed, [], `${label}: controls without accessible name`);
+      assert.deepEqual(r.badDialogs, [], `${label}: visible dialogs need aria-modal and aria-labelledby resolving to text`);
+      assert.deepEqual(r.unlabelledClosed, [], `${label}: every dialog has a label`);
+      return r;
+    };
+    const baseline = await clean('main screen');
+    assert.ok(baseline.dialogCount >= 5, `dialogs present in DOM (${baseline.dialogCount})`);
+    for (const name of ['Capture snapshot', 'What is that?', 'More tools', 'Lock pin']) {
+      assert.ok(await page.getByRole('button', { name }).first().isVisible(), `named button: ${name}`);
+    }
+    assert.equal(await page.locator('[role="group"][aria-label="Labels in view"]').count(), 1, 'AR container labelled');
+    assert.match((await page.locator('.pt-ar-pill', { hasText: 'Testhorn' }).getAttribute('aria-label')) ?? '', /^Testhorn, 5\.\d km, 2500 m$/, 'AR pill accessible name');
+    assert.equal(await page.locator('[data-testid="hud-target-live"]').getAttribute('role'), 'status', 'target readout live region');
+
+    // Tap targets: toolbar controls >= 44px.
+    const small = await page.evaluate(() =>
+      [...document.querySelectorAll('.toolbar-row .btn, .pt-cap-shutter, .pt-id-btn')].map((b) => [b.getAttribute('aria-label') ?? b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.width < 44 || r.height < 44).map(([n]) => n));
+    assert.deepEqual(small, [], 'toolbar tap targets >= 44px');
+
+    // Each sheet: opens as a labelled modal dialog, focus moves in and stays in (Tab trap), Escape closes, focus returns.
+    const sheets = [
+      ['settings-button', 'Settings'],
+      ['locks-button', 'Locked pins', true],
+      ['more-horizon', 'Horizon & sunset'],
+      ['more-gallery', 'Captures'],
+      ['more-tri', 'Triangulate'],
+    ];
+    for (const [id, title, direct] of sheets) {
+      const opener = direct ? page.locator(`[data-testid="${id}"]`) : page.locator('[data-testid="more-button"]');
+      await opener.click();
+      if (!direct) await page.locator(`[data-testid="${id}"]`).click();
+      const dlg = page.getByRole('dialog', { name: title });
+      await dlg.waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await dlg.getAttribute('aria-modal'), 'true', `${title}: aria-modal`);
+      await clean(title);
+      const inside = () => page.evaluate(() => [...document.querySelectorAll('[role="dialog"]')].some((d) => d.getClientRects().length > 0 && getComputedStyle(d).visibility !== 'hidden' && d.contains(document.activeElement)));
+      assert.ok(await inside(), `${title}: focus moved into dialog`);
+      for (let i = 0; i < 12; i++) {
+        await page.keyboard.press('Tab');
+        assert.ok(await inside(), `${title}: focus trapped after ${i + 1} Tabs`);
+      }
+      await page.keyboard.press('Shift+Tab');
+      assert.ok(await inside(), `${title}: focus trapped on Shift+Tab`);
+      if (title === 'Settings') {
+        const ow = await page.evaluate(() => getComputedStyle(document.activeElement).outlineWidth);
+        assert.equal(ow, '2px', 'keyboard focus ring is 2px');
+      }
+      await page.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'hidden', timeout: 5000 });
+      // Returns to the control that opened it ("More tools" for the menu items, the toolbar button otherwise).
+      const focusedId = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'));
+      assert.equal(focusedId, direct ? id : 'more-button', `${title}: focus restored to opener`);
+    }
+
+    // AI identify: consent dialog (Escape = cancel, focus back to the button) and non-modal result card.
+    const idBtn = page.locator('[data-testid="identify-button"]');
+    await idBtn.click();
+    const consent = page.getByRole('dialog', { name: 'Send data to AI proxy?' });
+    await consent.waitFor({ state: 'visible' });
+    await clean('consent');
+    await page.keyboard.press('Escape');
+    await consent.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'identify-button', 'consent: focus restored to ✨ button');
+    await idBtn.click();
+    await consent.waitFor({ state: 'visible' });
+    await consent.getByRole('button', { name: 'Continue' }).click();
+    const card = page.locator('[data-testid="identify-card"]');
+    await card.locator('.pt-id-title').waitFor({ timeout: 15000 });
+    assert.equal(await card.getAttribute('role'), 'dialog', 'identify card is a dialog');
+    await clean('identify card');
+    assert.ok(await page.evaluate(() => document.querySelector('[data-testid="identify-card"]').contains(document.activeElement)), 'focus moved into identify card');
+    await page.keyboard.press('Escape');
+    await card.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-testid')), 'identify-button', 'identify card: focus restored');
+
+    // Toast regions are created lazily with the first toast (the sheets above usually trigger one).
+    if (await page.locator('.toasts').count()) {
+      assert.equal(await page.locator('.toasts [role="status"][aria-live="polite"]').count(), 1, 'polite toast region');
+      assert.equal(await page.locator('.toasts [role="alert"][aria-live="assertive"]').count(), 1, 'assertive toast region');
+    }
+
+    // Reduced motion: transitions/animations are neutralised and the figure-8 dot does not animate.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const dur = await page.evaluate(() => {
+      const t = document.createElement('div');
+      t.className = 'toast';
+      document.body.append(t);
+      const d = getComputedStyle(t).animationDuration;
+      t.remove();
+      return parseFloat(d);
+    });
+    assert.ok(dur < 0.01, `toast animation disabled under prefers-reduced-motion (${dur}s)`);
+
+    const real = errors.filter((e) => !/Failed to load resource/i.test(e));
+    assert.deepEqual(real, [], `no page errors: ${real}`);
+    await context.close();
+    console.log('ok  a11y smoke scenario');
+  }
+
   console.log('e2e passed; screenshot:', SHOT);
 } catch (e) {
   failed = true;
