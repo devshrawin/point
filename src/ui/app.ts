@@ -40,6 +40,7 @@ import { HorizonSheet, LocksSheet, MoreSheet, SettingsSheet } from './sheets';
 import { buildStartScreen } from './start';
 import { showFirstRunHint } from './hint';
 import { toast } from './toast';
+import { IdentifyError, buildContext, identifyTarget, createIdentifyButton, createIdentifyCard, errorMessage, type CandidatePoi } from '../features/identify';
 
 type View = 'split' | 'map' | 'camera';
 const VIEWS: View[] = ['split', 'map', 'camera'];
@@ -75,7 +76,7 @@ export function mountApp(root: HTMLElement): void {
   let locks: LockedPin[] = loadLocks();
   const orientation = new OrientationSensor();
   const geo = new GeoSensor();
-  const terrain = new Terrain();
+  const terrain = new Terrain(undefined, { maxBytes: 24 * 1024 * 1024 }); // ~192 tiles
   const buildings = new BuildingStore();
 
   const debugQuery = new URLSearchParams(location.search).get('debug') === '1';
@@ -172,6 +173,61 @@ export function mountApp(root: HTMLElement): void {
     style: { right: 'calc(var(--sar) + 12px)', bottom: '128px' },
     onCapture: () => capture(),
   });
+
+  // "What is that?" (AI identify): left of the shutter, only while enabled in settings.
+  const idWrap = el('div', { class: 'id-wrap hidden', 'data-testid': 'identify-wrap' });
+  cameraPane.append(idWrap);
+  let identifyCtl: AbortController | null = null;
+  const identifyCard = createIdentifyCard(document.body, {
+    getPois: () => pois,
+    onSetTarget: (p: CandidatePoi) => {
+      const poi = pois.find((x) => x.name === p.name && x.lat === p.lat && x.lon === p.lon) ?? pois.find((x) => x.name === p.name);
+      if (poi) selectPoi(poi);
+    },
+    onClose: () => identifyCtl?.abort(),
+  });
+  const identifyBtn = createIdentifyButton(idWrap, { onPress: () => void runIdentify() });
+  identifyBtn.el.dataset.testid = 'identify-button';
+  identifyCard.el.dataset.testid = 'identify-card';
+  async function runIdentify(): Promise<void> {
+    identifyCtl?.abort();
+    const ctl = (identifyCtl = new AbortController());
+    identifyCard.showLoading();
+    identifyBtn.setBusy(true);
+    try {
+      if (!pos) throw new IdentifyError('capture', 'Waiting for a GPS fix');
+      const o = orientation.state;
+      const cp = correctedPose(o);
+      const t = currentTarget();
+      const context = buildContext({
+        user: { lat: pos.lat, lon: pos.lon },
+        heading: cp?.heading ?? o.heading,
+        pitch: cp?.pitch ?? o.pitch,
+        target: t && t.method !== 'none'
+          ? { lat: t.lat, lon: t.lon, distanceM: t.distance, ...(t.method !== 'manual' ? { elevationM: t.elevation } : {}), method: t.method }
+          : null,
+        pois,
+      });
+      const result = await identifyTarget({
+        proxyUrl: settings.aircraftProxy,
+        video,
+        pane: { width: cameraPane.clientWidth, height: cameraPane.clientHeight },
+        context,
+        signal: ctl.signal,
+      });
+      if (ctl.signal.aborted) return;
+      identifyCard.showResult(result);
+    } catch (e) {
+      if (ctl.signal.aborted || (e instanceof IdentifyError && e.kind === 'aborted')) return;
+      identifyCard.showError(e);
+      if (e instanceof IdentifyError && e.kind === 'no-proxy') toast(errorMessage(e), 'warn');
+    } finally {
+      if (identifyCtl === ctl) {
+        identifyBtn.setBusy(false);
+        identifyCtl = null;
+      }
+    }
+  }
 
   const navCard = el('div', { class: 'nav-card hidden', 'data-testid': 'nav-card' });
   const measureWrap = el('div', { class: 'measure-wrap hidden', 'data-testid': 'measure-wrap' });
@@ -346,12 +402,13 @@ export function mountApp(root: HTMLElement): void {
   let poiAt: LatLon | null = null;
   let poiBusy = false;
   let poiNextTry = 0;
-  ar.setOnSelect((poi) => {
+  function selectPoi(poi: Poi): void {
     poiTarget = poi;
     setPending(false);
     toast(`Target: ${poi.name}`);
     dirty = true;
-  });
+  }
+  ar.setOnSelect(selectPoi);
 
   async function refreshPois(force = false): Promise<void> {
     if (!settings.showPois || !pos || poiBusy || Date.now() < poiNextTry) return;
@@ -421,7 +478,7 @@ export function mountApp(root: HTMLElement): void {
     }
     horizonJob?.ctl.abort();
     const ctl = new AbortController();
-    const t = (horizonTerrain ??= new Terrain(undefined, { maxTiles: 256 }));
+    const t = (horizonTerrain ??= new Terrain(undefined, { maxBytes: 20 * 1024 * 1024 }));
     const promise = (async () => {
       const ground = groundElev !== null && groundAt && haversine(groundAt, here) < 25 ? groundElev : await t.getElevation(here.lat, here.lon, 12);
       const h = await computeHorizon({
@@ -510,6 +567,11 @@ export function mountApp(root: HTMLElement): void {
     estimator.invalidate();
     sky.setVisible(settings.showSky);
     skyline.setVisible(settings.showSkyline);
+    idWrap.classList.toggle('hidden', !settings.aiIdentify);
+    if (!settings.aiIdentify) {
+      identifyCtl?.abort();
+      identifyCard.hide();
+    }
     if (settings.showSkyline) void ensureHorizon().catch(() => undefined);
     else if (horizonSheet.root.classList.contains('hidden')) horizonJob?.ctl.abort();
     const poiChanged = settings.showPois !== prevShowPois || settings.eyeHeight !== prevEyeHeight;

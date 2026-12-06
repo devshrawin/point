@@ -12,6 +12,7 @@ Aim your phone at anything. See it on the map. Point reads GPS, compass heading 
 - **Triangulation**: take bearings from two or more spots to fix a target by intersection (with an error ellipse).
 - **Pins**: lock targets, navigate to them with an arrow and distance, share a link, export GeoJSON or KML.
 - **Aircraft** (optional): live ADS-B traffic as labels and map markers, via a small CORS proxy you deploy yourself.
+- **AI identify** (optional, off by default): a "What is that?" button next to the shutter sends the current camera frame plus your location, heading and nearby POIs to your own proxy (`POST /identify`), which asks Anthropic (default model `claude-opus-5-5`, configurable via `IDENTIFY_MODEL`). Requires your proxy with an `ANTHROPIC_API_KEY`; enable it in Settings and confirm the one-time privacy prompt. The answer card can set a matching POI as target.
 - **Capture**: shutter button on the camera takes a geotagged snapshot (video, sky, labels, crosshair, info bar) saved as a JPEG with EXIF GPS in an on-device gallery (More > Gallery) with share, download and show-on-map.
 - **Horizon**: More > Horizon & sunset shows a 360 degree terrain skyline strip with sun/moon paths, peak names and sunrise/sunset behind ridges. An optional skyline overlay (Settings) draws the ridge line on the camera as a heading calibration aid. Computed on demand only.
 - **Helpers**: figure-8 compass calibration banner, one-time first-run hint, short toasts that stay clear of the crosshair.
@@ -62,7 +63,7 @@ To enable aircraft in a deployed build, set the proxy URL at build time (`VITE_A
 
 ## Aircraft proxy
 
-Free ADS-B feeds send no CORS headers, so the browser needs a tiny forwarder. See [`proxy/README.md`](proxy/README.md): deploy `proxy/worker.js` as a Cloudflare Worker with `npx wrangler deploy`, then build with `VITE_AIRCRAFT_PROXY=https://<worker>.workers.dev npm run build` or paste the URL under **Settings → Aircraft proxy URL**.
+Free ADS-B feeds send no CORS headers, so the browser needs a tiny forwarder. See [`proxy/README.md`](proxy/README.md): deploy `proxy/worker.js` as a Cloudflare Worker with `npx wrangler deploy`, then build with `VITE_AIRCRAFT_PROXY=https://<worker>.workers.dev npm run build` or paste the URL under **Settings → Proxy URL (aircraft & AI)**.
 
 ## Data sources and attribution
 
@@ -85,4 +86,4 @@ Free ADS-B feeds send no CORS headers, so the browser needs a tiny forwarder. Se
 
 ## Privacy
 
-All processing happens on your device. The camera stream is never recorded or uploaded, and there is no Point server or analytics. Your location leaves the device only as coordinates inherent to requests to the services above: map and elevation tile numbers, Overpass area queries for nearby buildings and peaks, and (if aircraft is on) a lat/lon/radius query to your proxy, which forwards it to adsb.lol or adsb.fi. Pins and settings are stored in `localStorage`.
+All processing happens on your device. The camera stream is never recorded or uploaded, and there is no Point server or analytics. Your location leaves the device only as coordinates inherent to requests to the services above: map and elevation tile numbers, Overpass area queries for nearby buildings and peaks, and (if aircraft is on) a lat/lon/radius query to your proxy, which forwards it to adsb.lol or adsb.fi. If you enable AI identify, each press additionally sends the camera frame (JPEG, max 1024 px) with your position, heading and nearby POI names to your proxy, which forwards them to Anthropic; nothing is sent unless you press the button and accepted the prompt. Pins and settings are stored in `localStorage`.

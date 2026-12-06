@@ -21,6 +21,8 @@ export interface Settings {
   showSkyline: boolean;
   /** CORS proxy for ADS-B data (see proxy/README.md); empty = direct providers only. */
   aircraftProxy: string;
+  /** Opt-in AI "What is that?" (sends camera frame + location to your proxy, which calls Anthropic). */
+  aiIdentify: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -35,6 +37,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showAircraft: false,
   showSkyline: false,
   aircraftProxy: (import.meta.env.VITE_AIRCRAFT_PROXY as string | undefined) ?? '',
+  aiIdentify: false,
 };
 
 const KEY = 'point.settings.v1';

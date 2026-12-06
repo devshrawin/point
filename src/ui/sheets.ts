@@ -103,6 +103,14 @@ export class SettingsSheet extends Sheet {
     );
     const aircraftNote = el('p', { class: 'fine', 'data-testid': 'air-attrib-note' }, 'Polls every ~10 s. Aircraft data: adsb.lol (ODbL) / adsb.fi');
 
+    const aiNote = el('p', { class: 'fine', 'data-testid': 'ai-note' });
+    const aiHint = (): void => {
+      aiNote.textContent = s.aiIdentify && !s.aircraftProxy.trim() ? 'Needs your proxy with ANTHROPIC_API_KEY — see proxy/README.md' : '';
+      aiNote.hidden = !aiNote.textContent;
+    };
+    aiHint();
+    this.root.addEventListener('change', aiHint);
+
     this.body.append(
       el('h3', {}, 'Overlays'),
       checkbox('Points of interest labels (OSM, uses Overpass)', s.showPois, (v) => set('showPois', v), 'set-pois'),
@@ -111,13 +119,15 @@ export class SettingsSheet extends Sheet {
       checkbox('Aircraft labels (ADS-B, uses adsb.lol)', s.showAircraft, (v) => set('showAircraft', v), 'set-aircraft'),
       aircraftNote,
       el('label', { class: 'row text' },
-        el('span', {}, 'Aircraft proxy'),
+        el('span', {}, 'Proxy URL (aircraft & AI)'),
         (() => {
           const i = el('input', { type: 'url', placeholder: 'https://…workers.dev (optional)', value: s.aircraftProxy, 'data-testid': 'set-air-proxy' });
           i.addEventListener('change', () => set('aircraftProxy', i.value.trim()));
           return i;
         })()),
       el('p', { class: 'fine' }, 'Aircraft needs a proxy — see proxy/README.md'),
+      checkbox('AI identify: "What is that?" button (sends camera frame + location to your proxy → Anthropic)', s.aiIdentify, (v) => { set('aiIdentify', v); aiHint(); }, 'set-ai'),
+      aiNote,
       checkbox('Check OSM buildings within 2 km (uses Overpass)', s.buildings, (v) => set('buildings', v), 'set-buildings'),
       el('h3', {}, 'Compass & camera'),
       offset.row,

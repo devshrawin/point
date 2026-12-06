@@ -78,6 +78,17 @@ function terrariumTile(z, x, scenario) {
   return png(256, 256, (px) => row[px]);
 }
 
+let identifyMode = 'ok';
+const identifyPosts = [];
+const IDENTIFY_MOCK = {
+  name: 'Testhorn',
+  kind: 'peak',
+  confidence: 0.8,
+  summary: 'A pyramid-shaped peak straight ahead, matching the Testhorn POI on this bearing.',
+  facts: ['Summit at about 2500 m'],
+  usedContext: ['POI on bearing'],
+};
+
 async function routeSynthetic(context, scenario, log) {
   await context.route(/tile\.openstreetmap\.org|elevation-tiles-prod|overpass-api\.de|api\.adsb\.lol|proxy\.test/, (route) => {
     const url = route.request().url();
@@ -89,6 +100,15 @@ async function routeSynthetic(context, scenario, log) {
     }
     if (url.includes('api.adsb.lol')) {
       return route.fulfill({ contentType: 'application/json', headers: cors, body: JSON.stringify({ now: Date.now(), ac: [planeRec()] }) });
+    }
+    if (url.includes('proxy.test') && url.endsWith('/identify')) {
+      const h = { ...cors, 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-expose-headers': 'Retry-After' };
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: h });
+      identifyPosts.push(route.request().postData() ?? '');
+      if (identifyMode === 'rate-limit') {
+        return route.fulfill({ status: 429, headers: { ...h, 'retry-after': '7' }, contentType: 'application/json', body: JSON.stringify({ error: 'rate limited' }) });
+      }
+      return route.fulfill({ contentType: 'application/json', headers: h, body: JSON.stringify(IDENTIFY_MOCK) });
     }
     if (url.includes('proxy.test')) {
       // adsb.fi-style key from the CORS proxy
@@ -493,6 +513,48 @@ try {
     assert.deepEqual(real, [], `no page errors: ${real}`);
     await context.close();
     console.log('ok  capture + horizon scenario');
+  }
+
+  // Scenario 6: AI identify (opt-in button, consent, result card, set as target, rate-limit error).
+  {
+    const { context, page, errors } = await openApp(browser, base, 'flat', { settings: { aircraftProxy: 'https://proxy.test', aiIdentify: true } });
+    await setRange(page, 'debug-heading', 0);
+    await setRange(page, 'debug-pitch', 15);
+    await page.locator('.pt-ar-pill', { hasText: 'Testhorn' }).waitFor({ state: 'visible', timeout: 15000 });
+    const btn = page.locator('[data-testid="identify-button"]');
+    assert.ok(await btn.isVisible(), 'identify button visible');
+    const bb = await btn.boundingBox();
+    const shutter = await page.locator('.pt-cap-shutter').boundingBox();
+    assert.ok(bb.x + bb.width <= shutter.x, 'identify button left of shutter');
+    assert.ok(Math.abs(bb.height - 56) < 1, 'identify button 56px tall');
+    await btn.click();
+    await page.locator('.pt-id-consent').waitFor();
+    await page.locator('.pt-id-consent .pt-id-primary').click();
+    const card = page.locator('[data-testid="identify-card"]');
+    await card.locator('.pt-id-title', { hasText: 'Testhorn' }).waitFor();
+    assert.equal(identifyPosts.length, 1, 'one identify POST');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${SHOT_DIR}/e2e-identify.png` });
+    await card.getByRole('button', { name: 'Set as target' }).click();
+    await page.waitForFunction(() => /Testhorn/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    assert.ok(await card.isHidden(), 'card closed after set as target');
+    // Error path: 429 + Retry-After.
+    identifyMode = 'rate-limit';
+    await btn.click(); // consent remembered
+    await card.locator('.pt-id-error').waitFor();
+    assert.match(await card.locator('.pt-id-error').innerText(), /Too many requests.*7 s/, 'friendly rate-limit message');
+    await card.getByRole('button', { name: 'Close' }).click();
+    identifyMode = 'ok';
+    // Toggle off hides the button.
+    await page.locator('[data-testid="more-button"]').click();
+    await page.locator('[data-testid="settings-button"]').click();
+    await page.locator('[data-testid="set-ai"]').uncheck();
+    await page.getByRole('button', { name: 'Done' }).last().click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="identify-wrap"]').classList.contains('hidden'));
+    const real = errors.filter((e) => !/Failed to load resource/i.test(e));
+    assert.deepEqual(real, [], `no page errors: ${real}`);
+    await context.close();
+    console.log('ok  identify scenario');
   }
 
   console.log('e2e passed; screenshot:', SHOT);
