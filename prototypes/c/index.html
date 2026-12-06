@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Point — C · Glance + Split</title>
+<style>
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter Display", "Inter", "Helvetica Neue", Arial, sans-serif;
+    --accent: #FF5A36;
+    --ink: #111214;
+    --ink-2: #5d5f66;
+    --ink-3: #9a9ca3;
+    --paper: #F4F3F0;
+    --safe-top: max(env(safe-area-inset-top), 47px);
+    --safe-bottom: max(env(safe-area-inset-bottom), 34px);
+    --ease: cubic-bezier(.32, .72, 0, 1);
+    --dur: .62s;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #000; }
+  body { font-family: var(--font); color: #fff; -webkit-font-smoothing: antialiased; overflow: hidden; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+  .app { position: relative; width: 100vw; max-width: 430px; height: 100vh; height: 100dvh; margin: 0 auto; overflow: hidden; background: #000; }
+
+  /* ---------- Camera ---------- */
+  .camera { position: absolute; inset: 0 0 auto 0; height: 100%; overflow: hidden; transition: height var(--dur) var(--ease); }
+  .scene { position: absolute; left: 0; top: 0; width: 100%; height: 100dvh; height: 100vh; display: block; transition: transform var(--dur) var(--ease); }
+  .app .scene { height: var(--appH, 100vh); }
+
+  .scrim-top { position: absolute; inset: 0 0 auto 0; height: 340px; pointer-events: none;
+    background: linear-gradient(180deg, rgba(8,12,20,.62) 0%, rgba(8,12,20,.42) 38%, rgba(8,12,20,.14) 72%, rgba(8,12,20,0) 100%);
+    transition: opacity var(--dur) var(--ease); }
+  .scrim-bottom { position: absolute; inset: auto 0 0 0; height: 260px; pointer-events: none;
+    background: linear-gradient(0deg, rgba(5,7,10,.66) 0%, rgba(5,7,10,.36) 45%, rgba(5,7,10,0) 100%);
+    transition: opacity var(--dur) var(--ease); }
+
+  /* ---------- Status bar ---------- */
+  .status { position: absolute; z-index: 40; top: 0; left: 0; right: 0; height: 47px; display: flex; align-items: center; justify-content: space-between; padding: 6px 30px 0 46px; pointer-events: none; }
+  .status .time { font-weight: 600; font-size: 17px; letter-spacing: -.01em; }
+  .status .icons { display: flex; gap: 6px; align-items: center; }
+
+  /* ---------- Answer (headline) ---------- */
+  .answer { position: absolute; z-index: 10; left: 0; right: 0; top: var(--safe-top); padding: 10px 26px 0; text-shadow: 0 1px 18px rgba(0,0,0,.28);
+    transition: opacity .38s var(--ease), transform var(--dur) var(--ease); transform-origin: 26px 0; }
+  .kicker { font-size: 12.5px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: rgba(255,255,255,.78); display: flex; align-items: center; gap: 8px; }
+  .kicker .live { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px rgba(255,90,54,.28); }
+  .distance { display: flex; align-items: baseline; gap: 6px; margin-top: 2px; line-height: .92; }
+  .distance .num { font-size: 104px; font-weight: 700; letter-spacing: -.055em; font-feature-settings: "tnum" 1, "ss01" 1; }
+  .distance .unit { font-size: 38px; font-weight: 600; letter-spacing: -.02em; color: rgba(255,255,255,.86); }
+  .name { margin-top: 6px; font-size: 32px; font-weight: 650; letter-spacing: -.025em; line-height: 1.05; }
+  .sure { margin-top: 10px; display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 500; color: rgba(255,255,255,.86); }
+  .dots { display: inline-flex; gap: 4px; }
+  .dots i { width: 7px; height: 7px; border-radius: 50%; background: #fff; display: block; }
+  .dots i.off { background: rgba(255,255,255,.3); }
+  .sure .sep { opacity: .5; }
+
+  /* ---------- Reticle ---------- */
+  .reticle { position: absolute; z-index: 5; left: 50%; top: calc(410 / 844 * 100%); width: 230px; height: 230px; margin: -115px 0 0 -115px; pointer-events: none;
+    filter: drop-shadow(0 0 1px rgba(0,0,0,.45)) drop-shadow(0 1px 8px rgba(0,0,0,.25)); transition: top var(--dur) var(--ease); }
+  .reticle svg { width: 100%; height: 100%; overflow: visible; }
+
+  .outlines { opacity: 0; transition: opacity .4s; }
+  .app.show-outlines .outlines { opacity: 1; }
+  .sunpath { opacity: 0; transition: opacity .4s; }
+  .app.show-sun .sunpath { opacity: 1; }
+
+  /* ---------- Dock ---------- */
+  .dock { position: absolute; z-index: 30; left: 50%; bottom: calc(var(--safe-bottom) + 6px); width: 100%; transform: translateX(-50%);
+    display: grid; grid-template-columns: 1fr auto 1fr; align-items: start; padding: 0 30px;
+    transition: all var(--dur) var(--ease); }
+  .dock .side { justify-self: center; display: flex; flex-direction: column; align-items: center; gap: 7px; min-width: 64px; min-height: 44px; transition: all var(--dur) var(--ease); }
+  .dock .side .ic { width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center;
+    background: rgba(255,255,255,.16); -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%);
+    box-shadow: inset 0 0 0 .5px rgba(255,255,255,.28); transition: all var(--dur) var(--ease); }
+  .dock .lbl { font-size: 13px; font-weight: 600; letter-spacing: -.005em; color: rgba(255,255,255,.95); text-shadow: 0 1px 8px rgba(0,0,0,.35); white-space: nowrap; }
+  .save { display: flex; flex-direction: column; align-items: center; gap: 7px; }
+  .save .ring { width: 78px; height: 78px; border-radius: 50%; border: 4px solid #fff; display: grid; place-items: center; box-shadow: 0 4px 24px rgba(0,0,0,.25); transition: all var(--dur) var(--ease); }
+  .save .core { width: 62px; height: 62px; border-radius: 50%; background: #fff; display: grid; place-items: center; transition: all .2s var(--ease); }
+  .save:active .core { transform: scale(.9); }
+  .save .core svg { transition: transform .3s var(--ease); }
+
+  /* Map-mode dock: compact frosted capsule */
+  .app.split .dock { width: 340px; bottom: calc(var(--safe-bottom) + 4px); padding: 8px 10px; border-radius: 40px;
+    background: rgba(22,24,28,.78); -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
+    box-shadow: 0 10px 40px rgba(0,0,0,.28), inset 0 0 0 .5px rgba(255,255,255,.14); align-items: center; }
+  .app.split .dock .side { flex-direction: row; gap: 8px; min-width: 0; padding: 0 6px; }
+  .app.split .dock .side .ic { width: 44px; height: 44px; background: rgba(255,255,255,.12); }
+  .app.split .dock .lbl { font-size: 15px; text-shadow: none; }
+  .app.split .save .lbl { display: none; }
+  .app.split .save .ring { width: 58px; height: 58px; border-width: 3px; box-shadow: none; }
+  .app.split .save .core { width: 46px; height: 46px; }
+  .app.split .save .core svg { transform: scale(.8); }
+  .app.split #mapBtn .ic { background: #fff; color: var(--ink); }
+
+  /* ---------- Split / Map ---------- */
+  .app.split .camera { height: 55%; }
+  .app.split .scene { transform: translateY(calc(var(--appH, 100vh) * (0.275 - 410 / 844))); }
+  .app.split .reticle { top: 50%; }
+  .app.split .answer { opacity: 0; transform: translateY(-14px) scale(.94); pointer-events: none; }
+  .app.split .scrim-top { opacity: .55; }
+  .app.split .scrim-bottom { opacity: 0; }
+
+  .map { position: absolute; left: 0; right: 0; bottom: 0; height: 45%; transform: translateY(100%); transition: transform var(--dur) var(--ease); background: #ECE8E0; overflow: hidden; }
+  .map svg { width: 100%; height: 100%; display: block; }
+  .app.split .map { transform: translateY(0); }
+
+  .pin-answer { position: absolute; z-index: 25; left: 50%; top: 55%; transform: translate(-50%, -50%) translateY(30px) scale(.96); opacity: 0;
+    display: flex; align-items: center; gap: 14px; height: 64px; padding: 0 10px 0 22px; border-radius: 32px; white-space: nowrap;
+    background: rgba(255,255,255,.94); -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
+    color: var(--ink); box-shadow: 0 12px 36px rgba(0,0,0,.24), 0 1px 0 rgba(255,255,255,.6) inset;
+    transition: opacity .4s var(--ease), transform var(--dur) var(--ease); pointer-events: none; }
+  .app.split .pin-answer { opacity: 1; transform: translate(-50%, -50%); pointer-events: auto; transition-delay: .12s; }
+  .pin-answer .km { font-size: 26px; font-weight: 700; letter-spacing: -.04em; font-feature-settings: "tnum" 1; }
+  .pin-answer .km small { font-size: 15px; font-weight: 600; letter-spacing: -.01em; margin-left: 2px; color: var(--ink-2); }
+  .pin-answer .bar { width: 1px; height: 30px; background: rgba(0,0,0,.12); }
+  .pin-answer .who { display: flex; flex-direction: column; line-height: 1.15; }
+  .pin-answer .who b { font-size: 17px; font-weight: 650; letter-spacing: -.02em; }
+  .pin-answer .who span { font-size: 13px; color: var(--ink-2); display: flex; align-items: center; gap: 6px; }
+  .pin-answer .who .dots i { width: 5px; height: 5px; background: var(--ink); }
+  .pin-answer .who .dots i.off { background: rgba(0,0,0,.18); }
+  .pin-answer .go { width: 44px; height: 44px; border-radius: 50%; background: var(--ink); color: #fff; display: grid; place-items: center; margin-left: 4px; }
+
+  .map .north { position: absolute; right: 14px; top: 56px; width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,.92); box-shadow: 0 2px 10px rgba(0,0,0,.14); display: grid; place-items: center; }
+
+  /* ---------- More sheet ---------- */
+  .dim { position: absolute; inset: 0; z-index: 35; background: rgba(0,0,0,.38); opacity: 0; pointer-events: none; transition: opacity .45s var(--ease); }
+  .app.more .dim { opacity: 1; pointer-events: auto; }
+  .app.more .scrim-bottom, .app.more .reticle { opacity: 0; transition: opacity .3s; }
+  .app.more .answer { z-index: 36; }
+
+  .sheet { position: absolute; z-index: 38; left: 0; right: 0; bottom: 0; top: 268px; background: var(--paper); color: var(--ink); border-radius: 34px 34px 0 0;
+    transform: translateY(105%); transition: transform var(--dur) var(--ease); box-shadow: 0 -10px 40px rgba(0,0,0,.25);
+    padding: 0 16px calc(var(--safe-bottom) + 8px); overflow-y: auto; }
+  .app.more .sheet { transform: translateY(0); }
+  .grab { width: 38px; height: 5px; border-radius: 3px; background: rgba(0,0,0,.16); margin: 8px auto 0; }
+  .sheet .close { position: absolute; right: 12px; top: 12px; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; }
+  .sheet .close span { width: 30px; height: 30px; border-radius: 50%; background: rgba(0,0,0,.07); display: grid; place-items: center; }
+
+  .facts { display: flex; margin: 18px 52px 0 6px; }
+  .facts div { padding-right: 16px; }
+  .facts div { display: flex; flex-direction: column; gap: 3px; }
+  .facts div + div { padding-left: 16px; border-left: 1px solid rgba(0,0,0,.08); }
+  .facts b { font-size: 19px; font-weight: 700; letter-spacing: -.03em; font-feature-settings: "tnum" 1; }
+  .facts span { font-size: 12.5px; color: var(--ink-2); font-weight: 500; }
+
+  .tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 22px; }
+  .tool { display: flex; flex-direction: column; align-items: center; gap: 7px; min-height: 44px; }
+  .tool .t { position: relative; width: 100%; height: 60px; border-radius: 18px; background: #fff; display: grid; place-items: center; box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+  .tool .t.ai { background: linear-gradient(135deg, #1b1c20, #2c2e35); color: #fff; }
+  .tool .badge { position: absolute; top: 7px; right: 12px; min-width: 18px; height: 18px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; padding: 0 5px; }
+  .tool span.l { font-size: 12.5px; font-weight: 600; color: var(--ink); letter-spacing: -.01em; }
+
+  .group-h { font-size: 13px; font-weight: 600; color: var(--ink-2); margin: 22px 6px 8px; letter-spacing: -.005em; }
+  .group { background: #fff; border-radius: 18px; overflow: hidden; }
+  .row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 9px 14px; position: relative; }
+  .row + .row::before { content: ""; position: absolute; top: 0; left: 58px; right: 0; height: 1px; background: rgba(0,0,0,.07); }
+  .row .ri { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; flex: none; background: #F1EFEA; color: var(--ink); }
+  .row .rt { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .row .rt b { font-size: 16px; font-weight: 600; letter-spacing: -.015em; display: flex; align-items: center; gap: 7px; }
+  .row .rt span { font-size: 13px; color: var(--ink-2); }
+  .row .act { color: #fff; background: var(--ink); font-size: 14px; font-weight: 600; height: 34px; padding: 0 14px; border-radius: 17px; flex: none; position: relative; }
+  .row .act::after { content: ""; position: absolute; inset: -6px -2px; }
+  .row .act.ghost { background: #F1EFEA; color: var(--ink); }
+  .ok { width: 8px; height: 8px; border-radius: 50%; background: #2FBF71; box-shadow: 0 0 0 3px rgba(47,191,113,.18); }
+  .switch { width: 51px; height: 31px; border-radius: 16px; background: #E3E1DC; position: relative; flex: none; transition: background .25s; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.18); transition: transform .25s var(--ease); }
+  .switch.on { background: #34C759; }
+  .switch.on::after { transform: translateX(20px); }
+
+  /* ---------- Toast ---------- */
+  .toast { position: absolute; z-index: 50; left: 50%; bottom: calc(var(--safe-bottom) + 128px); transform: translate(-50%, 12px); opacity: 0;
+    display: flex; align-items: center; gap: 10px; padding: 0 18px 0 8px; height: 48px; border-radius: 24px; background: rgba(255,255,255,.95); color: var(--ink);
+    font-size: 15px; font-weight: 600; box-shadow: 0 10px 30px rgba(0,0,0,.25); transition: all .35s var(--ease); pointer-events: none; white-space: nowrap; }
+  .toast .tk { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); display: grid; place-items: center; }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .app.split .toast { bottom: calc(var(--safe-bottom) + 90px); }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- ================= CAMERA ================= -->
+  <div class="camera" id="camera">
+    <svg class="scene" id="scene" viewBox="0 0 390 844" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#2a5a96"/>
+          <stop offset=".22" stop-color="#4c7fb8"/>
+          <stop offset=".40" stop-color="#8fb0d2"/>
+          <stop offset=".52" stop-color="#d9d6d0"/>
+          <stop offset=".60" stop-color="#f1d6b4"/>
+          <stop offset=".70" stop-color="#e8c7a2"/>
+        </linearGradient>
+        <radialGradient id="sun" cx="345" cy="470" r="230" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stop-color="#fff4dc" stop-opacity=".95"/>
+          <stop offset=".18" stop-color="#ffe2b0" stop-opacity=".6"/>
+          <stop offset=".55" stop-color="#ffd39a" stop-opacity=".18"/>
+          <stop offset="1" stop-color="#ffd39a" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="farAlps" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#b6c2d3"/>
+          <stop offset="1" stop-color="#cfd1d3"/>
+        </linearGradient>
+        <linearGradient id="pilatus" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#5d6c83"/>
+          <stop offset=".55" stop-color="#7a8698"/>
+          <stop offset="1" stop-color="#9aa0a6"/>
+        </linearGradient>
+        <linearGradient id="pilatusLit" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+          <stop offset=".55" stop-color="#ffe7c4" stop-opacity="0"/>
+          <stop offset="1" stop-color="#ffe2b8" stop-opacity=".35"/>
+        </linearGradient>
+        <linearGradient id="haze" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#f3e2cc" stop-opacity="0"/>
+          <stop offset=".5" stop-color="#f3e2cc" stop-opacity=".45"/>
+          <stop offset="1" stop-color="#e9d6be" stop-opacity=".1"/>
+        </linearGradient>
+        <linearGradient id="hills" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#5f7378"/>
+          <stop offset="1" stop-color="#46585e"/>
+        </linearGradient>
+        <linearGradient id="lake" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#8fa6ba"/>
+          <stop offset=".75" stop-color="#d9d2c6"/>
+          <stop offset=".9" stop-color="#f4e3c8"/>
+          <stop offset="1" stop-color="#d7cbbb"/>
+        </linearGradient>
+        <linearGradient id="nearFade" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#0d1116" stop-opacity="0"/>
+          <stop offset="1" stop-color="#0d1116" stop-opacity=".55"/>
+        </linearGradient>
+        <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#fff" stop-opacity=".06"/>
+          <stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+          <stop offset="1" stop-color="#fff" stop-opacity=".04"/>
+        </linearGradient>
+        <filter id="soft" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation=".6"/></filter>
+        <filter id="softer" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="1.4"/></filter>
+      </defs>
+
+      <rect width="390" height="844" fill="url(#sky)"/>
+      <rect width="390" height="844" fill="url(#sun)"/>
+      <!-- wisps of cloud -->
+      <filter id="cloud" x="-30%" y="-200%" width="160%" height="500%"><feGaussianBlur stdDeviation="4"/></filter>
+      <g fill="#fff" filter="url(#cloud)">
+        <ellipse cx="70" cy="300" rx="100" ry="7" opacity=".2"/>
+        <ellipse cx="150" cy="290" rx="60" ry="5" opacity=".14"/>
+        <ellipse cx="310" cy="338" rx="120" ry="8" opacity=".22"/>
+        <ellipse cx="250" cy="352" rx="80" ry="5" opacity=".18"/>
+        <ellipse cx="60" cy="380" rx="70" ry="5" opacity=".2"/>
+      </g>
+
+      <!-- Far Alps -->
+      <path filter="url(#soft)" fill="url(#farAlps)" opacity=".9" d="M0,468 L18,458 L34,462 L52,446 L64,452 L80,440 L96,452 L110,458 L124,454 L232,460 L262,448 L276,438 L288,444 L300,430 L312,437 L322,426 L334,438 L346,432 L358,442 L372,436 L390,446 V520 H0 Z"/>
+      <path filter="url(#soft)" fill="#f4f1ec" opacity=".7" d="M296,434 L300,430 L306,433 L312,437 L316,432 L322,426 L328,432 L320,436 L312,441 L304,438 Z M50,449 L52,446 L58,449 L64,452 L72,446 L80,440 L86,445 L76,449 L66,456 L58,452 Z"/>
+
+      <!-- Mt. Pilatus (target) -->
+      <path id="pilatusShape" fill="url(#pilatus)" d="M20,522 L48,505 L70,492 L92,476 L108,466 L122,457 L136,450 L148,438 L160,433 L170,420 L179,414 L186,404 L195,396 L200,401 L206,398 L213,409 L222,414 L232,423 L246,421 L258,433 L272,437 L286,449 L304,458 L326,472 L350,486 L372,496 L390,503 V560 H20 Z"/>
+      <path fill="url(#pilatusLit)" d="M195,396 L200,401 L206,398 L213,409 L222,414 L232,423 L246,421 L258,433 L272,437 L286,449 L304,458 L326,472 L350,486 L372,496 L390,503 V560 H195 Z"/>
+      <g stroke="#4e5b6f" stroke-width="1" fill="none" opacity=".35" stroke-linecap="round">
+        <path d="M195,398 L190,420 L184,446"/>
+        <path d="M206,400 L208,424 L214,448 L212,470"/>
+        <path d="M172,420 L166,446 L158,470"/>
+        <path d="M232,424 L236,446 L242,470"/>
+        <path d="M150,440 L144,462"/>
+        <path d="M258,434 L266,458"/>
+      </g>
+      <g fill="#eef0f2" opacity=".55">
+        <path d="M192,400 L195,396 L200,401 L198,410 L194,414 Z"/>
+        <path d="M205,399 L206,398 L211,406 L209,412 Z"/>
+      </g>
+      <path fill="#4f6460" opacity=".55" d="M20,522 L60,506 C90,500 110,494 140,492 C170,488 190,494 220,490 C250,486 280,490 310,494 C340,498 370,504 390,508 V560 H20 Z"/>
+      <!-- haze over the range -->
+      <rect x="0" y="420" width="390" height="140" fill="url(#haze)"/>
+
+      <!-- Mountain outline overlay (toggle) -->
+      <g class="outlines">
+        <path d="M20,522 L48,505 L70,492 L92,476 L108,466 L122,457 L136,450 L148,438 L160,433 L170,420 L179,414 L186,404 L195,396 L200,401 L206,398 L213,409 L222,414 L232,423 L246,421 L258,433 L272,437 L286,449 L304,458 L326,472 L350,486 L372,496 L390,503" fill="none" stroke="#fff" stroke-width="1.4" stroke-opacity=".9" stroke-linejoin="round"/>
+        <path d="M262,448 L276,438 L288,444 L300,430 L312,437 L322,426 L334,438 L346,432 L358,442 L372,436 L390,446" fill="none" stroke="#fff" stroke-width="1" stroke-opacity=".6" stroke-dasharray="3 3"/>
+        <g font-family="-apple-system, Inter, sans-serif" font-size="9" font-weight="600" fill="#fff">
+          <line x1="322" y1="426" x2="322" y2="410" stroke="#fff" stroke-opacity=".7"/>
+          <text x="322" y="405" text-anchor="middle">Titlis · 3,238 m</text>
+          <line x1="80" y1="440" x2="80" y2="424" stroke="#fff" stroke-opacity=".7"/>
+          <text x="80" y="419" text-anchor="middle">Rigi · 1,798 m</text>
+        </g>
+      </g>
+      <!-- Sun path overlay (toggle) -->
+      <g class="sunpath">
+        <path d="M60,250 Q200,120 360,470" fill="none" stroke="#FFD66B" stroke-width="1.5" stroke-dasharray="2 5" stroke-linecap="round"/>
+        <circle cx="345" cy="438" r="7" fill="#FFD66B"/>
+        <text x="330" y="424" text-anchor="end" font-family="-apple-system, Inter, sans-serif" font-size="10" font-weight="600" fill="#fff">Sunset 16:42</text>
+      </g>
+
+      <!-- Hills -->
+      <path fill="url(#hills)" d="M0,520 C40,512 70,508 110,514 C150,520 170,526 210,522 C250,518 280,510 320,514 C350,517 370,522 390,520 V580 H0 Z"/>
+      <path fill="#3f5056" opacity=".8" d="M0,540 C30,532 60,536 90,540 C130,546 150,536 190,538 C230,540 260,546 300,542 C340,538 360,532 390,536 V585 H0 Z"/>
+      <!-- trees texture on hills -->
+      <g id="treeline" fill="#34444a" opacity=".7"></g>
+      <rect x="0" y="500" width="390" height="70" fill="url(#haze)" opacity=".5"/>
+
+      <!-- Lake -->
+      <rect x="0" y="556" width="390" height="26" fill="url(#lake)"/>
+      <g stroke="#fff" stroke-opacity=".5" stroke-width=".8" stroke-linecap="round" id="shimmer"></g>
+
+      <!-- City layers (generated) -->
+      <g id="cityFar"></g>
+      <g id="cityMid"></g>
+      <g id="landmarks"></g>
+      <g id="cityNear"></g>
+      <rect x="0" y="640" width="390" height="204" fill="url(#nearFade)"/>
+      <rect width="390" height="844" fill="url(#glass)"/>
+    </svg>
+
+    <div class="scrim-top"></div>
+    <div class="scrim-bottom"></div>
+
+    <!-- Reticle with compass arc -->
+    <div class="reticle" id="reticle">
+      <svg viewBox="-115 -115 230 230">
+        <defs>
+          <linearGradient id="arcFade" x1="-80" y1="0" x2="80" y2="0" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#fff" stop-opacity=".3"/>
+            <stop offset=".25" stop-color="#fff" stop-opacity=".8"/>
+            <stop offset=".5" stop-color="#fff" stop-opacity="1"/>
+            <stop offset=".75" stop-color="#fff" stop-opacity=".8"/>
+            <stop offset="1" stop-color="#fff" stop-opacity=".3"/>
+          </linearGradient>
+          <mask id="arcMask"><rect x="-115" y="-115" width="230" height="230" fill="url(#arcFade)"/></mask>
+        </defs>
+        <g mask="url(#arcMask)">
+          <path d="M -77.8 -56.5 A 96 96 0 0 1 77.8 -56.5" fill="none" stroke="#fff" stroke-width="1.2" stroke-opacity=".75"/>
+          <g id="ticks" stroke="#fff" stroke-linecap="round"></g>
+          <g font-family="-apple-system, Inter, sans-serif" font-size="10.5" font-weight="600" fill="#fff" text-anchor="middle" opacity=".85" id="cardinals"></g>
+        </g>
+        <path d="M -5 -107 L 5 -107 L 0 -100 Z" fill="#fff"/>
+        <text x="0" y="-112" text-anchor="middle" font-family="-apple-system, Inter, sans-serif" font-size="12" font-weight="700" fill="#fff" letter-spacing=".3">NW · 312°</text>
+        <!-- ring -->
+        <g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round">
+          <path d="M 7.3 -27.8 A 28.8 28.8 0 0 1 27.8 -7.3"/>
+          <path d="M 27.8 7.3 A 28.8 28.8 0 0 1 7.3 27.8"/>
+          <path d="M -7.3 27.8 A 28.8 28.8 0 0 1 -27.8 7.3"/>
+          <path d="M -27.8 -7.3 A 28.8 28.8 0 0 1 -7.3 -27.8"/>
+        </g>
+        <g stroke="#fff" stroke-width="2" stroke-linecap="round">
+          <line x1="0" y1="-36" x2="0" y2="-44"/>
+          <line x1="36" y1="0" x2="44" y2="0"/>
+          <line x1="0" y1="36" x2="0" y2="44"/>
+          <line x1="-36" y1="0" x2="-44" y2="0"/>
+        </g>
+        <circle r="4.6" fill="var(--accent)" stroke="#fff" stroke-width="1.8"/>
+      </svg>
+    </div>
+  </div>
+
+  <!-- ================= STATUS BAR ================= -->
+  <div class="status">
+    <span class="time">9:41</span>
+    <span class="icons">
+      <svg width="18" height="12" viewBox="0 0 18 12"><rect x="0" y="8" width="3" height="4" rx="1" fill="#fff"/><rect x="5" y="5.5" width="3" height="6.5" rx="1" fill="#fff"/><rect x="10" y="3" width="3" height="9" rx="1" fill="#fff"/><rect x="15" y="0" width="3" height="12" rx="1" fill="#fff"/></svg>
+      <svg width="16" height="12" viewBox="0 0 16 12"><path d="M8 2.2c2.3 0 4.4.9 6 2.4l1.1-1.2C13.2 1.6 10.7.6 8 .6S2.8 1.6.9 3.4L2 4.6c1.6-1.5 3.7-2.4 6-2.4zm0 3.3c1.4 0 2.6.5 3.6 1.4l1.1-1.2C11.4 4.5 9.8 3.9 8 3.9s-3.4.6-4.7 1.8l1.1 1.2c1-.9 2.2-1.4 3.6-1.4zm0 3.3c-.6 0-1.1.2-1.5.6L8 11l1.5-1.6c-.4-.4-.9-.6-1.5-.6z" fill="#fff"/></svg>
+      <svg width="27" height="13" viewBox="0 0 27 13"><rect x=".5" y=".5" width="23" height="12" rx="3.8" fill="none" stroke="#fff" stroke-opacity=".4"/><rect x="2" y="2" width="20" height="9" rx="2.4" fill="#fff"/><path d="M25 4.5v4c.8-.3 1.4-1.1 1.4-2s-.6-1.7-1.4-2z" fill="#fff" fill-opacity=".45"/></svg>
+    </span>
+  </div>
+
+  <!-- ================= ANSWER ================= -->
+  <section class="answer" id="answer" aria-live="polite">
+    <div class="kicker"><span class="live"></span>Mountain · Northwest</div>
+    <div class="distance"><span class="num">12.4</span><span class="unit">km</span></div>
+    <div class="name">Mt. Pilatus</div>
+    <div class="sure"><span class="dots" aria-label="Confidence: pretty sure"><i></i><i></i><i class="off"></i></span>Pretty sure <span class="sep">·</span> 2,128 m tall</div>
+  </section>
+
+  <!-- ================= MAP ================= -->
+  <div class="map" id="map">
+    <svg viewBox="0 0 390 380" preserveAspectRatio="xMidYMin slice" aria-label="Map showing you and Mt. Pilatus">
+      <defs>
+        <linearGradient id="cone" gradientUnits="userSpaceOnUse" x1="262" y1="236" x2="112" y2="100">
+          <stop offset="0" stop-color="#FF5A36" stop-opacity=".38"/>
+          <stop offset="1" stop-color="#FF5A36" stop-opacity=".04"/>
+        </linearGradient>
+        <pattern id="forest" width="7" height="7" patternUnits="userSpaceOnUse">
+          <circle cx="3.5" cy="3.5" r="1" fill="#b7d3a6"/>
+        </pattern>
+        <filter id="mshadow" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-opacity=".28"/></filter>
+      </defs>
+      <rect width="390" height="380" fill="#ECE8E0"/>
+      <!-- city blocks texture -->
+      <g fill="#E3DED4" id="blocks"></g>
+      <!-- forest / mountain slopes -->
+      <path d="M0,40 C40,30 90,20 150,34 C190,44 200,80 190,120 C182,150 150,170 110,176 C70,182 30,170 0,160 Z" fill="#D7E6C8"/>
+      <path d="M0,40 C40,30 90,20 150,34 C190,44 200,80 190,120 C182,150 150,170 110,176 C70,182 30,170 0,160 Z" fill="url(#forest)" opacity=".7"/>
+      <!-- contours around Pilatus -->
+      <g fill="none" stroke="#B9AE93" stroke-opacity=".55" stroke-width=".9">
+        <path d="M113,72 C138,70 150,88 146,104 C142,120 120,126 104,120 C86,114 82,96 90,84 C96,76 104,72 113,72 Z"/>
+        <path d="M112,56 C146,52 166,78 162,106 C158,132 128,144 100,138 C72,132 64,104 74,80 C82,64 96,58 112,56 Z"/>
+        <path d="M110,40 C154,34 182,70 178,108 C174,144 134,160 96,154 C58,148 46,110 58,76 C66,54 86,42 110,40 Z"/>
+        <path d="M108,24 C162,16 198,62 194,110 C190,158 140,178 92,170 C44,162 28,112 42,70 C52,40 80,26 108,24 Z"/>
+      </g>
+      <!-- Lake -->
+      <path d="M390,30 C352,40 322,70 316,112 C312,146 330,170 318,196 C308,214 294,228 298,242 C303,258 328,264 352,256 C372,250 384,238 390,234 Z" fill="#A9CFEA"/>
+      <path d="M300,244 C284,262 258,276 236,296 C212,318 186,340 150,380" fill="none" stroke="#A9CFEA" stroke-width="7" stroke-linecap="round"/>
+      <!-- Park -->
+      <path d="M176,190 C192,184 212,188 218,200 C222,212 212,224 196,226 C180,228 168,220 166,208 C165,198 168,193 176,190 Z" fill="#CDE5BE"/>
+      <!-- roads -->
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <g stroke="#D6CFC2" stroke-width="7.5">
+          <path d="M0,214 C60,206 120,214 170,232 C210,246 240,252 290,262 C330,270 360,274 390,274"/>
+          <path d="M230,380 C236,330 248,290 262,236 C272,196 288,150 292,0"/>
+          <path d="M60,380 C90,320 120,280 150,250"/>
+        </g>
+        <g stroke="#fff" stroke-width="5.5">
+          <path d="M0,214 C60,206 120,214 170,232 C210,246 240,252 290,262 C330,270 360,274 390,274"/>
+          <path d="M230,380 C236,330 248,290 262,236 C272,196 288,150 292,0"/>
+          <path d="M60,380 C90,320 120,280 150,250"/>
+        </g>
+        <g stroke="#E7B651" stroke-width="7.5"><path d="M390,330 C330,320 300,330 260,320 C220,310 200,300 170,300"/></g>
+        <g stroke="#F8D47C" stroke-width="5.5"><path d="M390,330 C330,320 300,330 260,320 C220,310 200,300 170,300"/></g>
+        <g stroke="#fff" stroke-width="2.4" id="streets"></g>
+        <path d="M104,118 C120,140 140,170 150,206 C156,226 160,236 166,240" stroke="#fff" stroke-width="2.4" stroke-dasharray="1 0"/>
+      </g>
+      <!-- labels -->
+      <g font-family="-apple-system, Inter, sans-serif">
+        <text x="324" y="148" font-size="10" font-style="italic" fill="#4F86B0" font-weight="500">Lake</text><text x="324" y="160" font-size="10" font-style="italic" fill="#4F86B0" font-weight="500">Lucerne</text>
+        
+        <text x="186" y="258" font-size="10" fill="#8c867b" font-weight="700" letter-spacing="1.4">LUCERNE</text>
+        <text x="24" y="70" font-size="8.5" fill="#8a9c78" font-weight="600" letter-spacing=".6">PILATUS RANGE</text>
+      </g>
+
+      <!-- sightline -->
+      <path d="M262,236 L94.8,107.6 A 220 220 0 0 1 129.2,72.4 Z" fill="url(#cone)"/>
+      <line x1="262" y1="236" x2="115" y2="98" stroke="#fff" stroke-width="5" stroke-linecap="round" opacity=".9"/>
+      <line x1="262" y1="236" x2="115" y2="98" stroke="#FF5A36" stroke-width="2.4" stroke-dasharray="1 6" stroke-linecap="round"/>
+
+      <!-- target -->
+      <g transform="translate(115,98)">
+        <circle r="18" fill="#FF5A36" opacity=".16"/>
+        <g filter="url(#mshadow)">
+          <circle r="10" fill="#FF5A36" stroke="#fff" stroke-width="3"/>
+        </g>
+        <path d="M-3.6,2.6 L0,-3.4 L3.6,2.6 Z" fill="#fff"/>
+        <text x="16" y="-12" font-family="-apple-system, Inter, sans-serif" font-size="13" font-weight="700" fill="#111214" stroke="#ECE8E0" stroke-width="3.5" paint-order="stroke" letter-spacing="-.2">Mt. Pilatus</text>
+        <text x="16" y="1" font-family="-apple-system, Inter, sans-serif" font-size="10.5" font-weight="500" fill="#5d5f66" stroke="#ECE8E0" stroke-width="3" paint-order="stroke">2,128 m</text>
+      </g>
+
+      <!-- you -->
+      <g transform="translate(262,236)">
+        <circle r="26" fill="#0A84FF" opacity=".14"/>
+        <g filter="url(#mshadow)"><circle r="9.5" fill="#0A84FF" stroke="#fff" stroke-width="3.5"/></g>
+        <text x="16" y="4" font-family="-apple-system, Inter, sans-serif" font-size="11" font-weight="700" fill="#0A63C9" stroke="#ECE8E0" stroke-width="3" paint-order="stroke">You · floor 13</text>
+      </g>
+    </svg>
+    <div class="north" aria-label="North is up">
+      <svg width="22" height="22" viewBox="0 0 22 22"><path d="M11 2 L14.5 11 H7.5 Z" fill="#FF3B30"/><path d="M11 20 L7.5 11 H14.5 Z" fill="#C9C6BF"/><text x="11" y="25" text-anchor="middle" font-size="0">N</text></svg>
+    </div>
+  </div>
+
+  <!-- answer pinned on the seam -->
+  <div class="pin-answer" id="pinAnswer">
+    <div class="km">12.4<small>km</small></div>
+    <div class="bar"></div>
+    <div class="who"><b>Mt. Pilatus</b><span><span class="dots"><i></i><i></i><i class="off"></i></span>Pretty sure</span></div>
+    <button class="go" aria-label="Open in Maps">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M9 7h8v8"/></svg>
+    </button>
+  </div>
+
+  <!-- ================= DOCK ================= -->
+  <nav class="dock" id="dock">
+    <button class="side" id="mapBtn" aria-label="Show map">
+      <span class="ic">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 3.5 6v14L9 18l6 2 5.5-2V4L15 6 9 4Z"/><path d="M9 4v14M15 6v14"/></svg>
+      </span>
+      <span class="lbl" id="mapLbl">Map</span>
+    </button>
+    <button class="save" id="saveBtn" aria-label="Save this place">
+      <span class="ring"><span class="core">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none"><path d="M12 22s7-6.4 7-12.2A7 7 0 0 0 5 9.8C5 15.6 12 22 12 22Z" fill="#FF5A36"/><circle cx="12" cy="9.8" r="2.6" fill="#fff"/></svg>
+      </span></span>
+      <span class="lbl">Save</span>
+    </button>
+    <button class="side" id="moreBtn" aria-label="More tools">
+      <span class="ic">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="18.5" cy="12" r="1.9"/></svg>
+      </span>
+      <span class="lbl">More</span>
+    </button>
+  </nav>
+
+  <!-- ================= MORE SHEET ================= -->
+  <div class="dim" id="dim"></div>
+  <section class="sheet" id="sheet" aria-label="More">
+    <div class="grab"></div>
+    <button class="close" id="closeBtn" aria-label="Close"><span>
+      <svg width="12" height="12" viewBox="0 0 12 12" stroke="#5d5f66" stroke-width="2" stroke-linecap="round"><path d="M2 2l8 8M10 2l-8 8"/></svg>
+    </span></button>
+
+    <div class="facts">
+      <div><b>NW · 312°</b><span>direction</span></div>
+      <div><b>1,690 m</b><span>higher than you</span></div>
+      <div><b>±0.6 km</b><span>give or take</span></div>
+    </div>
+
+    <div class="tools">
+      <button class="tool"><span class="t">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#111214" stroke-width="1.8" stroke-linejoin="round"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.2l1.5-2h5.6l1.5 2h2.2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5v-9Z"/><circle cx="12" cy="12.8" r="3.4"/></svg>
+      </span><span class="l">Photo</span></button>
+      <button class="tool"><span class="t ai">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="#fff"><path d="M10 3.5l1.6 4.4 4.4 1.6-4.4 1.6L10 15.5l-1.6-4.4L4 9.5l4.4-1.6L10 3.5Z"/><path d="M17.5 13l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9.9-2.3Z" opacity=".75"/></svg>
+      </span><span class="l">What is that?</span></button>
+      <button class="tool"><span class="t">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#111214" stroke-width="1.8"><path d="M12 21s6.5-5.9 6.5-11.2a6.5 6.5 0 0 0-13 0C5.5 15.1 12 21 12 21Z"/><circle cx="12" cy="9.8" r="2.3"/></svg>
+        <span class="badge">3</span>
+      </span><span class="l">My pins</span></button>
+      <button class="tool"><span class="t">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#111214" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
+      </span><span class="l">Settings</span></button>
+    </div>
+
+    <div class="group-h">Where you are</div>
+    <div class="group">
+      <div class="row">
+        <span class="ri"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#111214" stroke-width="1.9" stroke-linejoin="round"><path d="M5 21V4.5A1.5 1.5 0 0 1 6.5 3h7A1.5 1.5 0 0 1 15 4.5V21M15 10h3.5a1.5 1.5 0 0 1 1.5 1.5V21M3 21h18"/><path d="M8.5 7h3M8.5 11h3M8.5 15h3" stroke-linecap="round"/></svg></span>
+        <span class="rt"><b>On floor 13 · 40 m up</b><span>We count this in every distance</span></span>
+        <button class="act ghost">Change</button>
+      </div>
+      <div class="row">
+        <span class="ri"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#111214" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.4 13.4 8.5 15.5l2.1-4.9 4.9-2.1Z" fill="#111214" stroke-linejoin="round"/></svg></span>
+        <span class="rt"><b>Compass is good <span class="ok"></span></b><span>Aim is accurate · checked just now</span></span>
+        <button class="act ghost">Recheck</button>
+      </div>
+    </div>
+
+    <div class="group-h">Show on camera</div>
+    <div class="group">
+      <div class="row" data-toggle="show-sun">
+        <span class="ri"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#111214" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg></span>
+        <span class="rt"><b>Sun &amp; moon path</b></span>
+        <span class="switch" role="switch" aria-checked="false"></span>
+      </div>
+      <div class="row" data-toggle="show-outlines">
+        <span class="ri"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#111214" stroke-width="1.9" stroke-linejoin="round"><path d="M2.5 19.5 9 8.5l3.5 5.5 2.5-3.5 6.5 9h-19Z"/></svg></span>
+        <span class="rt"><b>Mountain names &amp; outlines</b></span>
+        <span class="switch" role="switch" aria-checked="false"></span>
+      </div>
+    </div>
+  </section>
+
+  <div class="toast" id="toast"><span class="tk"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span>Saved Mt. Pilatus to your pins</div>
+</div>
+
+<script>
+(function () {
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, parent) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); if (parent) parent.appendChild(n); return n; };
+  let s = 20261206;
+  const rnd = () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const r = (a, b) => a + rnd() * (b - a);
+
+  /* --- treeline + lake shimmer --- */
+  const tl = document.getElementById('treeline');
+  for (let x = 0; x < 390; x += r(2, 5)) el('ellipse', { cx: x, cy: r(536, 548), rx: r(2, 4.5), ry: r(2, 4) }, tl);
+  const sh = document.getElementById('shimmer');
+  for (let i = 0; i < 40; i++) { const x = r(150, 390), y = r(559, 580); el('line', { x1: x, y1: y, x2: x + r(4, 18), y2: y, 'stroke-opacity': (0.15 + (x - 150) / 600).toFixed(2) }, sh); }
+
+  /* --- far city on the lakeshore --- */
+  const far = document.getElementById('cityFar');
+  el('rect', { x: 0, y: 580, width: 390, height: 120, fill: '#56626c' }, far);
+  for (let x = -4; x < 394;) {
+    const w = r(5, 14), h = r(6, 30);
+    el('rect', { x, y: 600 - h, width: w, height: h + 20, fill: rnd() > .5 ? '#66737d' : '#5d6a74' }, far);
+    if (rnd() > .55) el('rect', { x: x + w - 1.6, y: 600 - h, width: 1.6, height: h, fill: '#e9c99f', opacity: .45 }, far);
+    x += w + r(-1, 1.5);
+  }
+  el('rect', { x: 0, y: 576, width: 390, height: 30, fill: '#efdcc2', opacity: .2 }, far);
+
+  /* --- mid city with windows --- */
+  const mid = document.getElementById('cityMid');
+  el('rect', { x: 0, y: 640, width: 390, height: 80, fill: '#2f3a44' }, mid);
+  for (let x = -6; x < 396;) {
+    const w = r(16, 38), h = r(36, 104), top = 690 - h;
+    const base = ['#34404b', '#3a4651', '#2f3a45', '#404b55'][Math.floor(rnd() * 4)];
+    el('rect', { x, y: top, width: w, height: h + 40, fill: base }, mid);
+    // sunlit right edge
+    el('rect', { x: x + w - 3, y: top, width: 3, height: h + 40, fill: '#c9a27a', opacity: .28 }, mid);
+    // roof lip
+    el('rect', { x: x - .5, y: top, width: w + 1, height: 1.6, fill: '#6b7782' }, mid);
+    if (rnd() > .6) el('rect', { x: x + r(3, w - 10), y: top - r(4, 8), width: r(5, 9), height: 8, fill: base }, mid);
+    // windows
+    for (let wy = top + 6; wy < 700; wy += 7) for (let wx = x + 3; wx < x + w - 5; wx += 5.2) {
+      const lit = rnd();
+      el('rect', { x: wx, y: wy, width: 2.6, height: 3.4, fill: lit > .94 ? '#ffd598' : (lit > .5 ? '#55626d' : '#4a5661'), opacity: lit > .94 ? .9 : .85 }, mid);
+    }
+    x += w + r(0, 3);
+  }
+
+  /* --- landmarks: twin spires + slim tower --- */
+  const lm = document.getElementById('landmarks');
+  const spire = (cx, base, h, w) => {
+    el('rect', { x: cx - w / 2, y: base - h, width: w, height: h, fill: '#2a333c' }, lm);
+    el('path', { d: `M${cx - w / 2 - 1},${base - h} L${cx},${base - h - 34} L${cx + w / 2 + 1},${base - h} Z`, fill: '#2a333c' }, lm);
+    el('rect', { x: cx + w / 2 - 2, y: base - h, width: 2, height: h, fill: '#c9a27a', opacity: .35 }, lm);
+    el('rect', { x: cx - 1.5, y: base - h + 10, width: 3, height: 6, fill: '#1c232a' }, lm);
+  };
+  el('rect', { x: 66, y: 636, width: 44, height: 60, fill: '#2d3640' }, lm);
+  el('path', { d: 'M64,636 L88,620 L112,636 Z', fill: '#2a333c' }, lm);
+  spire(70, 640, 52, 10); spire(106, 640, 52, 10);
+  el('rect', { x: 296, y: 520, width: 8, height: 180, fill: '#2b343d' }, lm);
+  el('rect', { x: 302, y: 520, width: 2, height: 180, fill: '#d8b38a', opacity: .4 }, lm);
+  el('rect', { x: 291, y: 528, width: 18, height: 9, rx: 2, fill: '#2b343d' }, lm);
+  el('line', { x1: 300, y1: 520, x2: 300, y2: 498, stroke: '#2b343d', 'stroke-width': 1.4 }, lm);
+  el('circle', { cx: 300, cy: 498, r: 1.6, fill: '#ff6b5a' }, lm);
+
+  /* --- near rooftops (we're on the 13th floor, looking down) --- */
+  const near = document.getElementById('cityNear');
+  const roofs = [
+    [-10, 712, 120, '#1f262d'], [96, 740, 92, '#232b33'], [178, 724, 70, '#1c232a'],
+    [240, 704, 90, '#20272e'], [322, 730, 80, '#1d242b']
+  ];
+  roofs.forEach(([x, y, w, c]) => {
+    el('rect', { x, y, width: w, height: 844 - y, fill: c }, near);
+    el('rect', { x, y, width: w, height: 1.4, fill: '#56616b', opacity: .9 }, near);
+    el('rect', { x: x + w - 2, y, width: 2, height: 844 - y, fill: '#c9a27a', opacity: .16 }, near);
+    // roof furniture
+    for (let i = 0; i < 2; i++) {
+      const bx = x + r(10, w - 30), bw = r(10, 22), bh = r(6, 14);
+      el('rect', { x: bx, y: y - bh + 1, width: bw, height: bh, fill: c }, near);
+      el('rect', { x: bx, y: y - bh + 1, width: bw, height: 1, fill: '#56616b', opacity: .8 }, near);
+    }
+    // facade windows
+    for (let wy = y + 14; wy < 844; wy += 16) for (let wx = x + 8; wx < x + w - 10; wx += 13) {
+      const lit = rnd();
+      el('rect', { x: wx, y: wy, width: 7, height: 9, fill: lit > .9 ? '#f2c47e' : '#2b343d', opacity: lit > .9 ? .65 : 1 }, near);
+    }
+  });
+  el('line', { x1: 270, y1: 704, x2: 270, y2: 664, stroke: '#1f262d', 'stroke-width': 1.5 }, near);
+  el('line', { x1: 262, y1: 676, x2: 278, y2: 676, stroke: '#1f262d', 'stroke-width': 1.2 }, near);
+
+  /* --- map city blocks + streets --- */
+  const blocks = document.getElementById('blocks');
+  for (let y = 196; y < 380; y += 15) for (let x = 150; x < 390; x += 17) {
+    if (rnd() > .82) continue;
+    el('rect', { x: x + r(0, 2), y: y + r(0, 2), width: r(10, 14), height: r(8, 11), rx: 1.5 }, blocks);
+  }
+  const st = document.getElementById('streets');
+  [[150, 260, 330, 214], [190, 300, 360, 262], [240, 214, 248, 380], [300, 214, 310, 380], [340, 236, 350, 380]].forEach(([x1, y1, x2, y2]) => el('line', { x1, y1, x2, y2 }, st));
+
+  /* --- compass arc ticks --- */
+  const ticks = document.getElementById('ticks'), card = document.getElementById('cardinals');
+  const heading = 312, R = 96;
+  for (let h = 260; h <= 366; h += 5) {
+    const off = h - heading; if (Math.abs(off) > 54) continue;
+    const a = off * Math.PI / 180, major = h % 15 === 0, len = major ? 8 : 4.5;
+    const x1 = Math.sin(a) * R, y1 = -Math.cos(a) * R, x2 = Math.sin(a) * (R - len), y2 = -Math.cos(a) * (R - len);
+    el('line', { x1, y1, x2, y2, 'stroke-width': major ? 1.6 : 1, 'stroke-opacity': major ? 1 : .7 }, ticks);
+  }
+  [['W', 270], ['N', 360]].forEach(([t, h]) => {
+    const a = (h - heading) * Math.PI / 180, rr = R + 11;
+    const n = el('text', { x: Math.sin(a) * rr, y: -Math.cos(a) * rr + 4 }, card); n.textContent = t;
+  });
+
+  /* --- state + interactions --- */
+  const app = document.getElementById('app');
+  const setH = () => app.style.setProperty('--appH', app.clientHeight + 'px');
+  setH(); addEventListener('resize', setH);
+
+  const mapLbl = document.getElementById('mapLbl');
+  function setState(n) {
+    app.classList.toggle('split', n === 2);
+    app.classList.toggle('more', n === 3);
+    mapLbl.textContent = n === 2 ? 'Hide map' : 'Map';
+  }
+  const q = new URLSearchParams(location.search).get('s');
+  setState(q === '2' ? 2 : q === '3' ? 3 : 1);
+
+  document.getElementById('mapBtn').onclick = () => setState(app.classList.contains('split') ? 1 : 2);
+  document.getElementById('moreBtn').onclick = () => setState(3);
+  document.getElementById('closeBtn').onclick = () => setState(1);
+  document.getElementById('dim').onclick = () => setState(1);
+  const toast = document.getElementById('toast'); let tt;
+  document.getElementById('saveBtn').onclick = () => { toast.classList.add('show'); clearTimeout(tt); tt = setTimeout(() => toast.classList.remove('show'), 1800); };
+  document.querySelectorAll('[data-toggle]').forEach(row => {
+    const sw = row.querySelector('.switch'), cls = row.dataset.toggle;
+    if (sw.classList.contains('on')) app.classList.add(cls);
+    row.onclick = () => { const on = sw.classList.toggle('on'); sw.setAttribute('aria-checked', on); app.classList.toggle(cls, on); };
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Point — Direction A · AR Viewfinder</title>
+<style>
+  :root{
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, "Helvetica Neue", Arial, sans-serif;
+    --blue:#0a84ff; --red:#ff3b30; --green:#30d158;
+    --glass: rgba(24,26,30,.34);
+    --hair: rgba(255,255,255,.22);
+    --ease: cubic-bezier(.32,.72,0,1);
+  }
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;background:#000;font-family:var(--font);-webkit-font-smoothing:antialiased;color:#fff;letter-spacing:-.01em}
+  body{display:flex;align-items:center;justify-content:center}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+
+  #phone{position:relative;width:390px;height:844px;overflow:hidden;background:#000;user-select:none}
+  @media (min-width:520px){ #phone{border-radius:47px;box-shadow:0 0 0 10px #1c1c1e,0 0 0 11px #3a3a3c,0 40px 80px rgba(0,0,0,.5)} body{background:#e9e9ee} }
+
+  /* ---------- camera world (scene + AR) ---------- */
+  #world{position:absolute;inset:0;transition:transform .55s var(--ease), filter .45s var(--ease)}
+  #scene{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .shade-top{position:absolute;left:0;right:0;top:0;height:130px;background:linear-gradient(rgba(0,0,0,.28),rgba(0,0,0,0));pointer-events:none}
+  .shade-bot{position:absolute;left:0;right:0;bottom:0;height:230px;background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.42) 70%,rgba(0,0,0,.55));pointer-events:none;transition:opacity .4s}
+
+  /* reticle */
+  #reticle{position:absolute;left:195px;top:410px;width:0;height:0}
+  #reticle svg{position:absolute;left:-26px;top:-26px;overflow:visible;filter:drop-shadow(0 0 1.5px rgba(0,0,0,.55)) drop-shadow(0 1px 6px rgba(0,0,0,.25))}
+  #reticle .ring{animation:breathe 3.2s ease-in-out infinite;transform-origin:26px 26px}
+  @keyframes breathe{50%{transform:scale(.92)}}
+
+  /* main label anchored on target */
+  #target{position:absolute;left:195px;top:410px;width:0;height:0}
+  #leader{position:absolute;left:-.5px;top:-86px;width:1px;height:62px;background:linear-gradient(rgba(255,255,255,.95),rgba(255,255,255,.7));box-shadow:0 0 2px rgba(0,0,0,.45)}
+  #label{position:absolute;bottom:86px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;padding:9px 14px 9px 9px;border-radius:20px;white-space:nowrap;
+    background:rgba(22,24,28,.48);-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);
+    border:.5px solid rgba(255,255,255,.26);box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 10px 30px rgba(10,20,40,.28);
+    animation:pop .6s var(--ease) both}
+  @keyframes pop{from{opacity:0;transform:translate(-50%,8px) scale(.96)}}
+  #label .poi{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;flex:none;
+    background:linear-gradient(160deg,#5ad07a,#1f9d55);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 1px 3px rgba(0,0,0,.25)}
+  #label .name{font-size:19px;font-weight:650;line-height:1.1;display:flex;align-items:center;gap:5px;letter-spacing:-.02em}
+  #label .name svg{opacity:.55}
+  #label .dist{font-size:15px;font-weight:500;line-height:1.25;color:rgba(255,255,255,.86);margin-top:1px;font-variant-numeric:tabular-nums}
+
+  /* faint AR tags */
+  .tag{position:absolute;width:0;height:0;pointer-events:none}
+  .tag i{position:absolute;left:-3px;top:-3px;width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.9);box-shadow:0 0 0 1px rgba(0,0,0,.18),0 0 4px rgba(0,0,0,.35)}
+  .tag b{position:absolute;left:-.5px;bottom:4px;width:1px;background:rgba(255,255,255,.6)}
+  .tag span{position:absolute;left:0;transform:translateX(-50%);white-space:nowrap;font-size:12px;font-weight:600;color:rgba(255,255,255,.92);
+    text-shadow:0 0 1px rgba(0,0,0,.6),0 1px 4px rgba(0,0,0,.45)}
+  .tag span em{font-style:normal;font-weight:500;opacity:.78}
+  .tag.faint{opacity:.8}
+
+  /* hint under reticle */
+  #hint{position:absolute;left:0;right:0;top:446px;text-align:center;font-size:13px;font-weight:500;color:rgba(255,255,255,.92);
+    text-shadow:0 0 1px rgba(0,0,0,.55),0 1px 6px rgba(0,0,0,.5);animation:hintfade 1s ease 5s forwards}
+  #hint .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-right:6px;vertical-align:1px;box-shadow:0 0 6px rgba(48,209,88,.8)}
+  @keyframes hintfade{to{opacity:0;transform:translateY(-3px)}}
+
+  /* ---------- chrome ---------- */
+  .status{position:absolute;top:0;left:0;right:0;height:47px;display:flex;align-items:center;justify-content:space-between;padding:0 26px 0 34px;font-weight:600;font-size:16px;z-index:30;pointer-events:none;
+    text-shadow:0 0 2px rgba(0,0,0,.25);transition:color .3s}
+  .status .icons{display:flex;gap:6px;align-items:center}
+  .glassbtn{position:absolute;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;z-index:20;
+    background:var(--glass);-webkit-backdrop-filter:blur(20px) saturate(170%);backdrop-filter:blur(20px) saturate(170%);
+    border:.5px solid var(--hair);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),0 4px 16px rgba(0,0,0,.14);transition:opacity .35s,transform .35s var(--ease)}
+  .glassbtn:active{transform:scale(.92)}
+  #btnPins{left:16px;top:55px}
+  #btnMore{right:16px;top:55px}
+  #btnPins .badge{position:absolute;top:-2px;right:-3px;min-width:18px;height:18px;border-radius:9px;background:#fff;color:#000;font-size:11px;font-weight:700;display:grid;place-items:center;padding:0 5px;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+  #facing{position:absolute;top:66px;left:0;right:0;text-align:center;font-size:13px;font-weight:600;letter-spacing:.02em;color:rgba(255,255,255,.9);z-index:20;pointer-events:none;
+    text-shadow:0 0 1px rgba(0,0,0,.5),0 1px 5px rgba(0,0,0,.35);transition:opacity .3s}
+  #facing svg{vertical-align:-2px;margin-right:4px}
+
+  #bottombar{position:absolute;left:0;right:0;bottom:34px;height:100px;z-index:20;transition:opacity .35s,transform .5s var(--ease)}
+  #shutter{position:absolute;left:50%;top:50%;width:78px;height:78px;margin:-39px 0 0 -39px;border-radius:50%;border:4px solid #fff;display:grid;place-items:center;box-shadow:0 2px 14px rgba(0,0,0,.25)}
+  #shutter .disc{width:62px;height:62px;border-radius:50%;background:#fff;display:grid;place-items:center;transition:transform .2s var(--ease);box-shadow:inset 0 -2px 4px rgba(0,0,0,.08)}
+  #shutter:active .disc{transform:scale(.88)}
+  #mini{position:absolute;left:32px;top:50%;width:58px;height:58px;margin-top:-29px;border-radius:50%;overflow:hidden;border:2px solid rgba(255,255,255,.95);box-shadow:0 4px 16px rgba(0,0,0,.35);background:#f2f0eb}
+  #mini svg{width:100%;height:100%;display:block}
+  #ask{position:absolute;right:32px;top:50%;width:58px;height:58px;margin-top:-29px;border-radius:50%;display:grid;place-items:center;
+    background:rgba(24,26,30,.38);-webkit-backdrop-filter:blur(20px) saturate(170%);backdrop-filter:blur(20px) saturate(170%);border:.5px solid var(--hair);box-shadow:inset 0 1px 0 rgba(255,255,255,.2),0 4px 16px rgba(0,0,0,.2)}
+  .home{position:absolute;bottom:8px;left:50%;width:134px;height:5px;margin-left:-67px;border-radius:3px;background:#fff;z-index:60;transition:background .3s}
+
+  /* toast */
+  #toast{position:absolute;top:110px;left:50%;transform:translate(-50%,-12px);opacity:0;z-index:40;display:flex;align-items:center;gap:8px;padding:10px 16px 10px 12px;border-radius:22px;font-size:15px;font-weight:600;
+    background:rgba(24,26,30,.6);-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);border:.5px solid var(--hair);transition:all .4s var(--ease);pointer-events:none}
+  #toast.on{opacity:1;transform:translate(-50%,0)}
+
+  /* ---------- state 2: map ---------- */
+  #mapcard{position:absolute;left:8px;right:8px;bottom:8px;height:470px;border-radius:38px;overflow:hidden;z-index:25;background:#f2f0eb;color:#000;
+    box-shadow:0 -6px 40px rgba(0,0,0,.35);transform-origin:61px 438px;transform:scale(.15);opacity:0;pointer-events:none;
+    transition:transform .55s var(--ease),opacity .25s ease,border-radius .55s var(--ease)}
+  #mapcard svg.map{position:absolute;inset:0;width:100%;height:100%}
+  #mapcard .head{position:absolute;left:0;right:0;top:0;padding:16px 18px 26px 20px;background:linear-gradient(rgba(250,249,247,.97) 62%,rgba(250,249,247,0))}
+  #mapcard .grab{width:36px;height:5px;border-radius:3px;background:rgba(60,60,67,.25);margin:-8px auto 10px}
+  #mapcard h2{font-size:24px;font-weight:700;letter-spacing:-.025em;line-height:1.1}
+  #mapcard .sub{font-size:15px;color:rgba(60,60,67,.7);margin-top:3px}
+  #mapcard .close{position:absolute;right:10px;top:12px;width:44px;height:44px;display:grid;place-items:center}
+  #mapcard .close span{width:30px;height:30px;border-radius:50%;background:rgba(120,120,128,.16);display:grid;place-items:center}
+  #mapcard .actions{position:absolute;left:14px;right:14px;bottom:14px;display:flex;gap:10px}
+  #mapcard .actions button{flex:1;height:50px;border-radius:25px;font-size:16px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:7px;
+    background:rgba(255,255,255,.9);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);box-shadow:0 2px 10px rgba(0,0,0,.12),inset 0 0 0 .5px rgba(0,0,0,.06);color:var(--blue)}
+  #mapcard .actions button.primary{background:var(--blue);color:#fff}
+  #compassN{position:absolute;right:14px;top:96px;width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.92);box-shadow:0 2px 8px rgba(0,0,0,.15);display:grid;place-items:center}
+
+  /* ---------- state 3: details / tools sheet ---------- */
+  #sheet{position:absolute;left:0;right:0;bottom:0;z-index:35;border-radius:38px 38px 0 0;padding:8px 16px 42px;
+    background:rgba(28,28,32,.74);-webkit-backdrop-filter:blur(40px) saturate(180%);backdrop-filter:blur(40px) saturate(180%);
+    border-top:.5px solid rgba(255,255,255,.18);box-shadow:0 -10px 40px rgba(0,0,0,.3);
+    transform:translateY(105%);transition:transform .55s var(--ease)}
+  #sheet .grab{width:36px;height:5px;border-radius:3px;background:rgba(255,255,255,.3);margin:0 auto 14px}
+  #sheet .hdr{display:flex;align-items:center;gap:12px;padding:0 4px}
+  #sheet .hdr .poi{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;flex:none;background:linear-gradient(160deg,#5ad07a,#1f9d55);box-shadow:inset 0 1px 0 rgba(255,255,255,.35)}
+  #sheet h2{font-size:26px;font-weight:700;letter-spacing:-.03em;line-height:1.05}
+  #sheet .hdr .sub{font-size:15px;color:rgba(235,235,245,.62);margin-top:3px}
+  #sheet .hdr .x{margin-left:auto;width:44px;height:44px;display:grid;place-items:center;align-self:flex-start;margin-top:-4px;margin-right:-8px}
+  #sheet .hdr .x span{width:30px;height:30px;border-radius:50%;background:rgba(255,255,255,.12);display:grid;place-items:center}
+  .acts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:18px 0 20px}
+  .acts button{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px;font-weight:500;color:rgba(255,255,255,.9)}
+  .acts .ic{width:100%;height:52px;border-radius:16px;background:rgba(255,255,255,.1);display:grid;place-items:center}
+  .acts .ic.on{background:#fff}
+  .glabel{font-size:13px;font-weight:600;color:rgba(235,235,245,.55);text-transform:uppercase;letter-spacing:.04em;margin:0 0 7px 6px}
+  .group{background:rgba(255,255,255,.08);border-radius:18px;margin-bottom:20px;overflow:hidden}
+  .row{display:flex;align-items:center;gap:12px;padding:0 14px;min-height:50px;position:relative}
+  .row + .row::before{content:"";position:absolute;top:0;left:56px;right:0;height:.5px;background:rgba(255,255,255,.12)}
+  .row .ico{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:none}
+  .row .t{font-size:16px;font-weight:500;line-height:1.2}
+  .row .s{font-size:13px;color:rgba(235,235,245,.6);margin-top:2px;line-height:1.25}
+  .row .grow{flex:1;min-width:0;padding:9px 0}
+  .tog{width:51px;height:31px;border-radius:16px;background:var(--green);position:relative;flex:none}
+  .tog::after{content:"";position:absolute;top:2px;right:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,.25)}
+  .tog.off{background:rgba(120,120,128,.36)}
+  .tog.off::after{right:auto;left:2px}
+  .stepper{display:flex;align-items:center;background:rgba(255,255,255,.1);border-radius:10px;height:34px;flex:none}
+  .stepper button{width:44px;height:44px;margin:-5px 0;display:grid;place-items:center;font-size:20px;font-weight:500}
+  .stepper .v{min-width:24px;text-align:center;font-weight:600;font-size:16px;font-variant-numeric:tabular-nums}
+  .pill{height:32px;padding:0 13px;border-radius:16px;background:rgba(255,255,255,.12);font-size:14px;font-weight:600;color:#fff;flex:none}
+  .ok{display:inline-flex;align-items:center;gap:6px}
+  .ok::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 6px rgba(48,209,88,.7)}
+  .tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .tiles button{height:54px;border-radius:18px;background:rgba(255,255,255,.08);display:flex;align-items:center;gap:10px;padding:0 14px;font-size:16px;font-weight:500;text-align:left}
+  .tiles .n{margin-left:auto;color:rgba(235,235,245,.5);display:flex;align-items:center;gap:4px}
+
+  /* ---------- state switching ---------- */
+  [data-s="2"] #world{transform:translateY(-138px)}
+  [data-s="2"] #mapcard{transform:none;opacity:1;pointer-events:auto}
+  [data-s="2"] #bottombar{opacity:0;transform:translateY(20px);pointer-events:none}
+  [data-s="2"] .shade-bot{opacity:0}
+  [data-s="2"] #hint{display:none}
+  [data-s="2"] .home{background:#000}
+  [data-s="3"] #world{transform:translateY(-150px) scale(1.02);filter:brightness(.72) saturate(.9)}
+  [data-s="3"] #sheet{transform:none}
+  [data-s="3"] #bottombar,[data-s="3"] #hint,[data-s="3"] #facing{opacity:0;pointer-events:none}
+  [data-s="3"] #btnPins,[data-s="3"] #btnMore{opacity:0;pointer-events:none}
+  [data-s="3"] .tag{opacity:0;transition:opacity .3s}
+  [data-s="3"] #reticle{opacity:0}
+</style>
+</head>
+<body>
+<div id="phone" data-s="1">
+
+  <div id="world">
+    <svg id="scene" viewBox="0 0 390 844" preserveAspectRatio="xMidYMid slice" aria-hidden="true"></svg>
+    <div class="shade-top"></div>
+    <div class="shade-bot"></div>
+
+    <!-- faint AR tags for other known places -->
+    <div class="tag faint" style="left:63px;top:425px"><b style="height:20px"></b><i></i><span style="bottom:26px">Titlis <em>34 km</em></span></div>
+    <div class="tag faint" style="left:96px;top:451px"><b style="height:8px"></b><i></i><span style="bottom:14px;margin-left:2px">Stanserhorn <em>16 km</em></span></div>
+    <div class="tag faint" style="left:326px;top:483px"><b style="height:12px"></b><i></i><span style="bottom:18px">Sonnenberg <em>4 km</em></span></div>
+    <div class="tag faint" style="left:121px;top:569px"><b style="height:10px"></b><i></i><span style="bottom:16px">Jesuit Church <em>0.9 km</em></span></div>
+    <div class="tag faint" style="left:322px;top:188px"><i style="background:rgba(255,214,10,.95)"></i><span style="top:9px;bottom:auto">Sunset 16:52</span></div>
+
+    <!-- the answer, anchored on the target -->
+    <div id="target">
+      <div id="leader"></div>
+      <button id="label" onclick="go(3)" aria-label="Pilatus, 12.4 kilometres away. Show details">
+        <span class="poi"><svg width="20" height="20" viewBox="0 0 24 24"><path d="M2.5 19.5 9 8.5l3.6 5.6 2.1-3.1 6.8 8.5z" fill="#fff"/><path d="M9 8.5l-1.6 2.7 1.6-.8 1.5.9z" fill="#d7f5df"/></svg></span>
+        <span style="text-align:left">
+          <span class="name">Pilatus <svg width="8" height="13" viewBox="0 0 8 13"><path d="M1.5 1.5 6.5 6.5l-5 5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <span class="dist">12.4 km away</span>
+        </span>
+      </button>
+    </div>
+
+    <div id="reticle">
+      <svg width="52" height="52" viewBox="0 0 52 52">
+        <g class="ring"><circle cx="26" cy="26" r="19" fill="none" stroke="#fff" stroke-width="1.6"/></g>
+        <circle cx="26" cy="26" r="2.6" fill="#fff"/>
+      </svg>
+    </div>
+    <div id="hint"><span class="dot"></span>Locked on · tap the name for more</div>
+  </div>
+
+  <!-- status bar -->
+  <div class="status">
+    <span>9:41</span>
+    <span class="icons">
+      <svg width="18" height="12" viewBox="0 0 18 12" fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>
+      <svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><path d="M8 2.3c2.3 0 4.4.9 6 2.4l1.2-1.2A10.1 10.1 0 0 0 8 .6 10.1 10.1 0 0 0 .8 3.5L2 4.7a8.5 8.5 0 0 1 6-2.4zm0 3.4c1.4 0 2.6.5 3.6 1.4l1.2-1.2A6.8 6.8 0 0 0 8 4a6.8 6.8 0 0 0-4.8 1.9l1.2 1.2c1-.9 2.2-1.4 3.6-1.4zM8 9.2l-2.2-2a3.2 3.2 0 0 1 4.4 0z"/></svg>
+      <svg width="27" height="13" viewBox="0 0 27 13"><rect x=".5" y=".5" width="23" height="12" rx="3.8" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="18" height="9" rx="2.4" fill="currentColor"/><path d="M25 4.5v4c.8-.3 1.3-1.1 1.3-2s-.5-1.7-1.3-2z" fill="currentColor" opacity=".45"/></svg>
+    </span>
+  </div>
+
+  <!-- minimal corner chrome -->
+  <button class="glassbtn" id="btnPins" aria-label="Saved pins">
+    <svg width="20" height="22" viewBox="0 0 24 26"><path d="M12 2.5a7.2 7.2 0 0 0-7.2 7.2c0 5.1 7.2 13.3 7.2 13.3s7.2-8.2 7.2-13.3A7.2 7.2 0 0 0 12 2.5z" fill="none" stroke="#fff" stroke-width="2"/><circle cx="12" cy="9.7" r="2.6" fill="#fff"/></svg>
+    <span class="badge">4</span>
+  </button>
+  <div id="facing"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 .5 10.5 11 6 8.6 1.5 11z" fill="#fff" transform="rotate(-135 6 6)"/></svg>Facing southwest</div>
+  <button class="glassbtn" id="btnMore" onclick="go(3)" aria-label="Tools and settings">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+  </button>
+
+  <!-- bottom: minimap · shutter (save pin) · what is that? -->
+  <div id="bottombar">
+    <button id="mini" onclick="go(2)" aria-label="Show on map"></button>
+    <button id="shutter" onclick="savePin()" aria-label="Save pin">
+      <span class="disc"><svg width="22" height="26" viewBox="0 0 24 28"><path d="M12 2a8 8 0 0 0-8 8c0 5.7 8 15 8 15s8-9.3 8-15a8 8 0 0 0-8-8z" fill="#1c1c1e" opacity=".88"/><circle cx="12" cy="10" r="3" fill="#fff"/></svg></span>
+    </button>
+    <button id="ask" aria-label="What is that?">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="#fff"><path d="M10 3.2l1.7 4.9 4.9 1.7-4.9 1.7L10 16.4l-1.7-4.9-4.9-1.7 4.9-1.7z"/><path d="M17.6 13.2l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9z" opacity=".85"/><path d="M17.3 2.8l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z" opacity=".7"/></svg>
+    </button>
+  </div>
+
+  <div id="toast"><svg width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="10" fill="#30d158"/><path d="M5.8 10.3l2.7 2.7 5.7-5.8" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Pinned Pilatus</div>
+
+  <!-- STATE 2: map expanded from the minimap -->
+  <section id="mapcard" aria-label="Map">
+    <svg class="map" id="bigmap" viewBox="0 0 374 470" preserveAspectRatio="xMidYMid slice"></svg>
+    <div class="head">
+      <div class="grab"></div>
+      <h2>Pilatus</h2>
+      <div class="sub">12.4 km southwest · 2,128 m high</div>
+      <button class="close" onclick="go(1)" aria-label="Close map"><span><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8" stroke="rgba(60,60,67,.65)" stroke-width="2" stroke-linecap="round"/></svg></span></button>
+    </div>
+    <div id="compassN" aria-label="North">
+      <svg width="40" height="40" viewBox="0 0 40 40"><g transform="rotate(135 20 20)"><path d="M20 4l3.4 8h-6.8z" fill="#ff3b30"/></g><text x="20" y="24.5" text-anchor="middle" font-size="12" font-weight="700" fill="#3a3a3c" font-family="-apple-system,Inter,sans-serif">N</text></svg>
+    </div>
+    <div class="actions">
+      <button onclick="savePin()"><svg width="16" height="18" viewBox="0 0 24 28"><path d="M12 2a8 8 0 0 0-8 8c0 5.7 8 15 8 15s8-9.3 8-15a8 8 0 0 0-8-8z" fill="currentColor"/><circle cx="12" cy="10" r="3" fill="#fff"/></svg>Save pin</button>
+      <button class="primary"><svg width="17" height="17" viewBox="0 0 24 24"><path d="M21 3 3 10.5l7.6 2.9L13.5 21z" fill="#fff"/></svg>Directions</button>
+    </div>
+  </section>
+
+  <!-- STATE 3: details + tools + settings, one calm sheet -->
+  <section id="sheet" aria-label="Details and tools">
+    <div class="grab"></div>
+    <div class="hdr">
+      <span class="poi"><svg width="26" height="26" viewBox="0 0 24 24"><path d="M2.5 19.5 9 8.5l3.6 5.6 2.1-3.1 6.8 8.5z" fill="#fff"/></svg></span>
+      <div>
+        <h2>Pilatus</h2>
+        <div class="sub">Mountain · 2,128 m · 12.4 km away</div>
+      </div>
+      <button class="x" onclick="go(1)" aria-label="Close"><span><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8" stroke="rgba(255,255,255,.75)" stroke-width="2" stroke-linecap="round"/></svg></span></button>
+    </div>
+
+    <div class="acts">
+      <button onclick="go(2)"><span class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"><path d="M3 6.5l6-2.5 6 2.5 6-2.5v13.5l-6 2.5-6-2.5-6 2.5z"/><path d="M9 4v13.5M15 6.5V20"/></svg></span>Map</button>
+      <button onclick="savePin()"><span class="ic"><svg width="22" height="24" viewBox="0 0 24 26"><path d="M12 2.5a7.2 7.2 0 0 0-7.2 7.2c0 5.1 7.2 13.3 7.2 13.3s7.2-8.2 7.2-13.3A7.2 7.2 0 0 0 12 2.5z" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="12" cy="9.7" r="2.4" fill="#fff"/></svg></span>Save pin</button>
+      <button><span class="ic"><svg width="26" height="24" viewBox="0 0 26 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"><path d="M3 8.5a2 2 0 0 1 2-2h3.2l1.6-2.5h6.4l1.6 2.5H21a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="13" cy="13" r="3.8"/></svg></span>Photo</button>
+      <button><span class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="#fff"><path d="M10 3.2l1.7 4.9 4.9 1.7-4.9 1.7L10 16.4l-1.7-4.9-4.9-1.7 4.9-1.7z"/><path d="M17.6 13.2l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9z" opacity=".85"/></svg></span>What's that?</button>
+    </div>
+
+    <div class="glabel">Where you are</div>
+    <div class="group">
+      <div class="row">
+        <span class="ico" style="background:#5e5ce6"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><path d="M5 21V4.5A1.5 1.5 0 0 1 6.5 3h8A1.5 1.5 0 0 1 16 4.5V9h2.5A1.5 1.5 0 0 1 20 10.5V21z" opacity=".95"/><g fill="#5e5ce6"><rect x="8" y="6" width="2" height="2"/><rect x="11.5" y="6" width="2" height="2"/><rect x="8" y="10" width="2" height="2"/><rect x="11.5" y="10" width="2" height="2"/><rect x="8" y="14" width="2" height="2"/><rect x="11.5" y="14" width="2" height="2"/><rect x="9.5" y="18" width="2.5" height="3"/></g></svg></span>
+        <div class="grow"><div class="t">On floor 13 · 40 m up</div><div class="s">Distances account for your height</div></div>
+        <div class="stepper"><button aria-label="Lower floor">−</button><span class="v">13</span><button aria-label="Higher floor">+</button></div>
+      </div>
+      <div class="row">
+        <span class="ico" style="background:#ff9f0a"><svg width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2"/><path d="M15.5 8.5l-2 5-5 2 2-5z" fill="#fff"/></svg></span>
+        <div class="grow"><div class="t"><span class="ok">Compass is working well</span></div><div class="s">If names drift, tap Fix and wave in a figure 8</div></div>
+        <button class="pill">Fix</button>
+      </div>
+    </div>
+
+    <div class="glabel">Show in view</div>
+    <div class="group">
+      <div class="row"><span class="ico" style="background:#ffcc00"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="12" r="4.2"/><g stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></g></svg></span><div class="grow"><div class="t">Sun &amp; moon</div></div><span class="tog"></span></div>
+      <div class="row"><span class="ico" style="background:#34c759"><svg width="20" height="18" viewBox="0 0 24 24"><path d="M2 19 8.5 8l3.5 5.5 2.5-3.5L22 19" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg></span><div class="grow"><div class="t">Mountain outlines</div></div><span class="tog"></span></div>
+      <div class="row"><span class="ico" style="background:#0a84ff"><svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v6a2.5 2.5 0 0 1-2.5 2.5H13l-1 1.5L11 15H6.5A2.5 2.5 0 0 1 4 12.5z"/><circle cx="12" cy="20" r="1.6"/></svg></span><div class="grow"><div class="t">Nearby place names</div></div><span class="tog"></span></div>
+    </div>
+
+    <div class="tiles">
+      <button><svg width="18" height="20" viewBox="0 0 24 26"><path d="M12 2.5a7.2 7.2 0 0 0-7.2 7.2c0 5.1 7.2 13.3 7.2 13.3s7.2-8.2 7.2-13.3A7.2 7.2 0 0 0 12 2.5z" fill="#ff453a"/><circle cx="12" cy="9.7" r="2.6" fill="#fff"/></svg>Saved pins<span class="n">4 <svg width="7" height="12" viewBox="0 0 8 13"><path d="M1.5 1.5 6.5 6.5l-5 5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg></span></button>
+      <button><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M21.2 12h-2.4M5.2 12H2.8M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7M18.5 18.5l-1.7-1.7M7.2 7.2 5.5 5.5" stroke-linecap="round"/></svg>Settings<span class="n"><svg width="7" height="12" viewBox="0 0 8 13"><path d="M1.5 1.5 6.5 6.5l-5 5" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg></span></button>
+    </div>
+  </section>
+
+  <div class="home"></div>
+</div>
+
+<script>
+/* ------------------------------------------------------------------
+   Fake camera feed: a deterministic, procedurally drawn view from a
+   13th-floor window in Lucerne looking south-west toward Pilatus.
+------------------------------------------------------------------- */
+function rng(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const R = rng(20261206);
+const f = n => n.toFixed(1);
+
+function subdivide(a,b,rough,depth,out,minY){
+  if(depth===0){out.push(b);return}
+  const span=b[0]-a[0];
+  let my=(a[1]+b[1])/2+(R()-.5)*span*rough;
+  if(minY!==undefined) my=Math.max(my,minY);
+  const m=[(a[0]+b[0])/2,my];
+  subdivide(a,m,rough,depth-1,out,minY);subdivide(m,b,rough,depth-1,out,minY);
+}
+function ridge(keys,rough,depth,minY){const out=[keys[0]];for(let i=0;i<keys.length-1;i++)subdivide(keys[i],keys[i+1],rough,depth,out,minY);return out}
+function area(pts,base){return 'M'+f(pts[0][0])+','+base+' L'+pts.map(p=>f(p[0])+','+f(p[1])).join(' L')+' L'+f(pts[pts.length-1][0])+','+base+'Z'}
+function line(pts){return 'M'+pts.map(p=>f(p[0])+','+f(p[1])).join(' L')}
+function mix(c1,c2,t){const a=c1.match(/\w\w/g).map(h=>parseInt(h,16)),b=c2.match(/\w\w/g).map(h=>parseInt(h,16));return '#'+a.map((v,i)=>Math.round(v+(b[i]-v)*t).toString(16).padStart(2,'0')).join('')}
+
+function buildings(o){
+  let s='',x=o.x0;
+  while(x<o.x1){
+    let w=o.wMin+R()*(o.wMax-o.wMin), h=o.hMin+R()*(o.hMax-o.hMin);
+    if(o.special&&o.special[0]&&x>=o.special[0].at){const sp=o.special.shift();s+=sp.draw(x,o.base);x+=sp.w;continue}
+    const top=o.base-h, c=mix(o.c1,o.c2,R());
+    s+=`<rect x="${f(x)}" y="${f(top)}" width="${f(w+.6)}" height="${f(h)}" fill="${c}"/>`;
+    // shaded side
+    s+=`<rect x="${f(x+w*.62)}" y="${f(top)}" width="${f(w*.38+.6)}" height="${f(h)}" fill="#000" opacity="${o.side}"/>`;
+    // windows
+    if(o.win){
+      const [ww,wh,gx,gy]=o.win; const cols=Math.floor((w-gx)/(ww+gx));
+      if(cols>0){const ox=x+(w-(cols*(ww+gx)-gx))/2;
+        for(let y=top+gy+1;y<o.base-wh-1;y+=wh+gy){for(let i=0;i<cols;i++){
+          const rr=R(); const fill=rr<.06?'#ffe7a8':(rr<.5?o.winA:o.winB);
+          s+=`<rect x="${f(ox+i*(ww+gx))}" y="${f(y)}" width="${ww}" height="${wh}" fill="${fill}" opacity="${rr<.06?.55:o.winOp}"/>`;}}}
+    }
+    // roof
+    if(o.pitch&&R()<o.pitch){
+      const ph=Math.min(w*.45,o.roofH*(.7+R()*.5)); const rc=mix(o.r1,o.r2,R());
+      s+=`<path d="M${f(x-1)},${f(top+.5)} L${f(x+w*.18)},${f(top-ph)} L${f(x+w*.82)},${f(top-ph)} L${f(x+w+1)},${f(top+.5)}Z" fill="${rc}"/>`;
+      s+=`<path d="M${f(x+w*.18)},${f(top-ph)} L${f(x+w*.82)},${f(top-ph)}" stroke="#fff" stroke-opacity=".18" stroke-width=".8"/>`;
+    } else {
+      s+=`<rect x="${f(x-.5)}" y="${f(top-1.5)}" width="${f(w+1.5)}" height="1.8" fill="${o.ledge}"/>`;
+      if(o.roofBox&&R()<.35){const bw=3+R()*6;s+=`<rect x="${f(x+R()*(w-bw))}" y="${f(top-4)}" width="${f(bw)}" height="3" fill="${o.ledge}"/>`}
+    }
+    x+=w+(R()<.25?R()*o.gap:0);
+  }
+  return s;
+}
+function trees(y0,y1,n,c1,c2,rMin,rMax){let s='';for(let i=0;i<n;i++){const x=R()*400-5,y=y0+R()*(y1-y0),r=rMin+R()*(rMax-rMin);s+=`<circle cx="${f(x)}" cy="${f(y)}" r="${f(r)}" fill="${mix(c1,c2,R())}"/>`}return s}
+
+function drawScene(){
+  let s=`<defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2c64ab"/><stop offset=".38" stop-color="#6c9dd2"/><stop offset=".72" stop-color="#b9d0e4"/><stop offset=".88" stop-color="#dfe6ea"/><stop offset="1" stop-color="#efe5d6"/></linearGradient>
+    <radialGradient id="sun" cx="322" cy="180" r="190" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fff"/><stop offset=".05" stop-color="#fffbe9" stop-opacity=".95"/><stop offset=".16" stop-color="#fff1cc" stop-opacity=".45"/><stop offset=".5" stop-color="#ffe9c4" stop-opacity=".12"/><stop offset="1" stop-color="#ffe9c4" stop-opacity="0"/></radialGradient>
+    <linearGradient id="far" x1="0" y1="414" x2="0" y2="490" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f6f8fb"/><stop offset=".22" stop-color="#e3e9f0"/><stop offset=".45" stop-color="#b9c6d5"/><stop offset="1" stop-color="#c4cfdb"/></linearGradient>
+    <linearGradient id="stan" x1="0" y1="440" x2="0" y2="500" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8496ad"/><stop offset="1" stop-color="#a6b3c3"/></linearGradient>
+    <linearGradient id="pil" x1="0" y1="408" x2="0" y2="520" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#5d6f88"/><stop offset=".5" stop-color="#71829a"/><stop offset="1" stop-color="#93a1b2"/></linearGradient>
+    <linearGradient id="pilLit" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#ffe7c2" stop-opacity=".14"/></linearGradient>
+    <linearGradient id="hill" x1="0" y1="476" x2="0" y2="545" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4f6766"/><stop offset="1" stop-color="#6f8384"/></linearGradient>
+    <linearGradient id="lake" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c9d9e4"/><stop offset="1" stop-color="#8fa9bb"/></linearGradient>
+    <linearGradient id="haze" x1="0" y1="380" x2="0" y2="600" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#eef2f5" stop-opacity="0"/><stop offset=".45" stop-color="#eef2f5" stop-opacity=".22"/><stop offset="1" stop-color="#eef2f5" stop-opacity="0"/></linearGradient>
+    <linearGradient id="glare" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff6e0" stop-opacity=".22"/><stop offset=".5" stop-color="#fff6e0" stop-opacity="0"/></linearGradient>
+    <filter id="soft" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
+    <filter id="soft2"><feGaussianBlur stdDeviation="1.2"/></filter>
+    <filter id="glow" x="-10%" y="-50%" width="120%" height="200%"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>`;
+  // sky + sun
+  s+=`<rect width="390" height="620" fill="url(#sky)"/><rect width="390" height="620" fill="url(#sun)"/><circle cx="322" cy="180" r="11" fill="#fff"/>`;
+  // wispy clouds
+  s+=`<g filter="url(#soft)" fill="#fff"><ellipse cx="80" cy="250" rx="90" ry="7" opacity=".45"/><ellipse cx="150" cy="268" rx="70" ry="5" opacity=".35"/><ellipse cx="300" cy="300" rx="110" ry="8" opacity=".4"/><ellipse cx="40" cy="335" rx="80" ry="6" opacity=".35"/><ellipse cx="250" cy="355" rx="90" ry="5" opacity=".3"/><ellipse cx="120" cy="150" rx="60" ry="5" opacity=".25"/></g>`;
+
+  // far snowy alps (Titlis group)
+  const far=ridge([[-5,452],[22,440],[44,430],[63,421],[80,428],[100,436],[124,442],[150,452],[200,458],[262,452],[300,442],[332,436],[356,441],[395,447]],.34,5);
+  s+=`<path d="${area(far,520)}" fill="url(#far)"/>`;
+  s+=`<path d="${line(far)}" stroke="#fff" stroke-opacity=".55" stroke-width=".8" fill="none"/>`;
+  // Stanserhorn
+  const stan=ridge([[-5,474],[26,462],[60,452],[86,447],[106,452],[130,466],[160,480],[190,492]],.3,4);
+  s+=`<path d="${area(stan,530)}" fill="url(#stan)"/>`;
+  // Pilatus massif (target) — the peak is pinned exactly at the reticle (195,410)
+  const pilKeys=[[-5,496],[40,484],[96,468],[134,450],[160,431],[176,423],[186,418],[195,410],[204,415],[214,421],[227,418],[240,429],[262,444],[300,458],[345,466],[395,472]];
+  const pil=ridge(pilKeys,.22,4,410);
+  s+=`<path d="${area(pil,540)}" fill="url(#pil)"/><path d="${area(pil,540)}" fill="url(#pilLit)"/>`;
+  // rock gullies on Pilatus
+  let g='';for(let i=0;i<26;i++){const x=120+R()*170,y=430+R()*40;g+=`<path d="M${f(x)},${f(y)} l${f((R()-.5)*6)},${f(10+R()*18)}" />`}
+  s+=`<g stroke="#4c5d74" stroke-opacity=".35" stroke-width="1" fill="none">${g}</g>`;
+  // mountain outline overlay for the locked target (feature: outlines)
+  s+=`<path d="${line(pil.filter(p=>p[0]>95&&p[0]<305))}" fill="none" stroke="#fff" stroke-width="1.3" stroke-opacity=".75" stroke-linejoin="round" filter="url(#glow)"/>`;
+
+  // forested near hills (Sonnenberg / Gütsch)
+  const hill=ridge([[-5,512],[50,505],[110,509],[170,506],[220,500],[262,492],[298,486],[326,481],[352,484],[395,494]],.26,5);
+  s+=`<path d="${area(hill,560)}" fill="url(#hill)"/>`;
+  s+=`<g opacity=".55">${trees(500,540,70,'#3f5753','#5a6f6c',2.5,5)}</g>`;
+  s+=`<rect y="380" width="390" height="220" fill="url(#haze)"/>`;
+
+  // lake
+  s+=`<path d="M-5,528 C80,520 160,524 240,519 C300,516 350,520 395,518 L395,552 L-5,552Z" fill="url(#lake)"/>`;
+  let refl='';for(let i=0;i<28;i++){const y=524+R()*24,x=R()*390;refl+=`<rect x="${f(x)}" y="${f(y)}" width="${f(8+R()*36)}" height=".7" fill="#fff" opacity="${f(.25+R()*.4)}"/>`}
+  s+=refl;
+  // sun glitter on the lake
+  s+=`<ellipse cx="300" cy="531" rx="50" ry="3" fill="#fff8e6" opacity=".55" filter="url(#soft2)"/>`;
+
+  // far city row
+  s+=buildings({x0:-8,x1:400,base:562,hMin:10,hMax:26,wMin:7,wMax:18,gap:3,c1:'a9b2bb',c2:'c4cad0',side:.08,win:null,pitch:.45,roofH:7,r1:'9a8f8b',r2:'b0a39c',ledge:'#d2d6da'});
+  s+=`<g opacity=".7">${trees(552,566,40,'#61756a','#7b8b80',2,4)}</g>`;
+  // mid row with the Jesuit Church towers
+  const church={at:96,w:46,draw:(x,base)=>{
+    const t=base-46; let c=`<rect x="${f(x)}" y="${f(t)}" width="46" height="46" fill="#e2dccf"/><rect x="${f(x+29)}" y="${f(t)}" width="17" height="46" fill="#000" opacity=".1"/>`;
+    c+=`<path d="M${f(x-1)},${f(t)} L${f(x+8)},${f(t-9)} L${f(x+38)},${f(t-9)} L${f(x+47)},${f(t)}Z" fill="#7f6d63"/>`;
+    for(const tx of [x+6,x+30]){c+=`<rect x="${f(tx)}" y="${f(t-30)}" width="10" height="30" fill="#ebe5d8"/><rect x="${f(tx+6)}" y="${f(t-30)}" width="4" height="30" fill="#000" opacity=".1"/>`+
+      `<path d="M${f(tx-1)},${f(t-30)} q6,-6 12,0 z" fill="#4c6662"/><ellipse cx="${f(tx+5)}" cy="${f(t-37)}" rx="4.2" ry="5" fill="#4f6a65"/><rect x="${f(tx+4.4)}" y="${f(t-48)}" width="1.2" height="7" fill="#c9a24c"/>`+
+      `<rect x="${f(tx+3)}" y="${f(t-24)}" width="4" height="6" rx="2" fill="#6b6259"/>`}
+    for(let i=0;i<4;i++)c+=`<rect x="${f(x+5+i*9.5)}" y="${f(t+14)}" width="4" height="12" rx="2" fill="#7c746b"/>`;
+    return c;}};
+  s+=buildings({x0:-12,x1:400,base:650,hMin:44,hMax:92,wMin:20,wMax:42,gap:4,c1:'8e969e',c2:'b8b4ab',side:.14,win:[3,4,3.5,5],winA:'#d3dde6',winB:'#5d6670',winOp:.55,pitch:.55,roofH:14,r1:'7d6458',r2:'98786a',ledge:'#c9cdd1',roofBox:true,special:[church]});
+  s+=trees(640,656,46,'#3b5240','#567058',3,7);
+  // near row (below us — we are on the 13th floor)
+  s+=buildings({x0:-20,x1:410,base:860,hMin:150,hMax:235,wMin:52,wMax:96,gap:6,c1:'4f565e',c2:'7a7d80',side:.22,win:[6,8,5,7],winA:'#a9bac8',winB:'#2f353c',winOp:.6,pitch:.5,roofH:30,r1:'5e4a42',r2:'7a5e50',ledge:'#8c9094',roofBox:true});
+  // window glare (we're behind glass)
+  s+=`<rect width="390" height="844" fill="url(#glare)"/>`;
+  document.getElementById('scene').innerHTML=s;
+}
+
+/* ------------------------------------------------------------------
+   Map (heading-up: what you aim at is straight ahead / up)
+------------------------------------------------------------------- */
+function drawMap(detail){
+  const you=[187,372], tgt=[187,132];
+  let s=`<defs>
+    <linearGradient id="cone${detail}" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#0a84ff" stop-opacity=".38"/><stop offset="1" stop-color="#0a84ff" stop-opacity="0"/></linearGradient>
+    <filter id="sh${detail}" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-opacity=".3"/></filter>
+    <pattern id="contour${detail}" width="374" height="470" patternUnits="userSpaceOnUse"></pattern>
+  </defs>`;
+  s+=`<rect width="374" height="470" fill="#f2efe9"/>`;
+  // terrain / forest around the mountain
+  s+=`<path d="M-10,60 C60,40 120,70 160,60 C220,46 280,80 390,50 L390,-10 L-10,-10Z" fill="#dcebd3"/>`;
+  s+=`<path d="M60,190 C40,150 70,80 140,70 C210,60 290,90 300,140 C312,190 250,210 190,205 C130,200 80,220 60,190Z" fill="#d7e7cd"/>`;
+  let ct='';for(let i=0;i<6;i++){const k=i*13;ct+=`<ellipse cx="${187+i*2}" cy="${134+i*3}" rx="${18+k*1.25}" ry="${12+k*.8}" />`}
+  s+=`<g fill="none" stroke="#b9c9a8" stroke-width="1" opacity=".9">${ct}</g>`;
+  // lake (Lake Lucerne arm)
+  s+=`<path d="M-10,250 C40,236 90,262 150,250 C200,240 240,214 300,222 C340,228 360,250 390,246 L390,300 C350,296 320,280 280,284 C230,290 214,312 160,304 C110,296 60,306 -10,300Z" fill="#a8d2f3"/>`;
+  s+=`<path d="M300,284 C330,300 350,330 390,340 L390,300 C370,298 330,284 300,284Z" fill="#a8d2f3"/>`;
+  // river out of the lake through town
+  s+=`<path d="M122,300 C120,330 140,350 130,390 C122,420 110,450 100,480" fill="none" stroke="#a8d2f3" stroke-width="9" stroke-linecap="round"/>`;
+  // town blocks around you
+  let blocks='';const r2=rng(42);for(let gx=0;gx<9;gx++)for(let gy=0;gy<6;gy++){const x=14+gx*40+r2()*4,y=322+gy*28+r2()*3;if(r2()<.12)continue;blocks+=`<rect x="${f(x)}" y="${f(y)}" width="${f(30+r2()*4)}" height="${f(19+r2()*3)}" rx="2.5"/>`}
+  s+=`<g fill="#e7e3dc" transform="rotate(-8 187 400)">${blocks}</g>`;
+  // park
+  s+=`<rect x="214" y="398" width="76" height="40" rx="8" fill="#c9e6bd" transform="rotate(-8 187 400)"/>`;
+  // streets
+  s+=`<g fill="none" stroke-linecap="round" transform="rotate(-8 187 400)"><g stroke="#ddd8cf" stroke-width="7"><path d="M-20,348 H400 M-20,404 H400 M-20,460 H400 M50,310 V490 M170,310 V490 M290,310 V490"/></g><g stroke="#fff" stroke-width="5"><path d="M-20,348 H400 M-20,404 H400 M-20,460 H400 M50,310 V490 M170,310 V490 M290,310 V490"/></g></g>`;
+  // motorway
+  s+=`<path d="M-10,430 C40,400 30,340 20,300 C10,250 60,220 70,170 C80,120 40,80 30,-10" fill="none" stroke="#e8bd52" stroke-width="7"/><path d="M-10,430 C40,400 30,340 20,300 C10,250 60,220 70,170 C80,120 40,80 30,-10" fill="none" stroke="#fbd877" stroke-width="5"/>`;
+  // mountain road to the summit
+  s+=`<path d="M250,214 C262,190 232,180 246,166 C258,154 228,150 212,140" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>`;
+  if(detail){
+    s+=`<g font-family="-apple-system,Inter,sans-serif">
+      <text x="300" y="258" font-size="11" font-style="italic" font-weight="500" fill="#3f86c6" text-anchor="middle">Lake Lucerne</text>
+      <text x="70" y="474" font-size="11" font-weight="600" fill="#8e8a84" letter-spacing=".08em">LUCERNE</text>
+      <text x="74" y="226" font-size="10" font-weight="500" fill="#6e8f63">Kriens</text>
+    </g>`;
+  }
+  // sight line + cone
+  s+=`<path d="M${you[0]},${you[1]} L${you[0]-62},${tgt[1]-30} A240,240 0 0 1 ${you[0]+62},${tgt[1]-30}Z" fill="url(#cone${detail})"/>`;
+  s+=`<path d="M${you[0]},${you[1]-14} L${tgt[0]},${tgt[1]+24}" stroke="#0a84ff" stroke-width="${detail?2.5:4}" stroke-dasharray="${detail?'1 7':'2 9'}" stroke-linecap="round"/>`;
+  // target pin
+  if(detail){
+    s+=`<g filter="url(#sh${detail})"><path d="M${tgt[0]},${tgt[1]+20} l-6,-8 a17,17 0 1 1 12,0z" fill="#30b05a"/><circle cx="${tgt[0]}" cy="${tgt[1]-4}" r="15" fill="#34c759"/></g>
+      <path d="M${tgt[0]-9},${tgt[1]+3} l6,-10 3.6,5.4 2,-3 6.4,7.6z" fill="#fff"/>
+      <text x="${tgt[0]+24}" y="${tgt[1]-1}" font-family="-apple-system,Inter,sans-serif" font-size="14" font-weight="700" fill="#1d5b33" stroke="#f2efe9" stroke-width="3" paint-order="stroke">Pilatus</text>
+      <text x="${tgt[0]+24}" y="${tgt[1]+14}" font-family="-apple-system,Inter,sans-serif" font-size="11" font-weight="500" fill="#5f7a63" stroke="#f2efe9" stroke-width="3" paint-order="stroke">2,128 m</text>`;
+    // distance pill
+    const my=(you[1]+tgt[1])/2+10;
+    s+=`<g filter="url(#sh${detail})"><rect x="${you[0]-34}" y="${my-13}" width="68" height="26" rx="13" fill="#fff"/></g><text x="${you[0]}" y="${my+4.5}" text-anchor="middle" font-family="-apple-system,Inter,sans-serif" font-size="13" font-weight="700" fill="#0a84ff">12.4 km</text>`;
+  } else {
+    s+=`<circle cx="${tgt[0]}" cy="${tgt[1]}" r="20" fill="#34c759" stroke="#fff" stroke-width="6"/>`;
+  }
+  // you
+  s+=`<circle cx="${you[0]}" cy="${you[1]}" r="${detail?24:40}" fill="#0a84ff" opacity=".14"/><g filter="url(#sh${detail})"><circle cx="${you[0]}" cy="${you[1]}" r="${detail?9.5:22}" fill="#fff"/></g><circle cx="${you[0]}" cy="${you[1]}" r="${detail?6.8:16}" fill="#0a84ff"/>`;
+  return s;
+}
+
+/* ------------------------------------------------------------------ */
+drawScene();
+document.getElementById('bigmap').innerHTML=drawMap(1);
+document.getElementById('mini').innerHTML=`<svg viewBox="27 70 320 340" preserveAspectRatio="xMidYMid slice">${drawMap(0)}</svg>`;
+
+const phone=document.getElementById('phone');
+function go(n){phone.dataset.s=n;history.replaceState(null,'','?s='+n)}
+let tt;function savePin(){const t=document.getElementById('toast');t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),1800)}
+const q=new URLSearchParams(location.search).get('s');
+if(q&&/^[123]$/.test(q)){phone.style.transition='none';phone.dataset.s=q}
+</script>
+</body>
+</html>
