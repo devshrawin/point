@@ -2,7 +2,7 @@ name: Deploy to GitHub Pages
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/zen-shannon-w38x8q]
   workflow_dispatch:
 
 permissions:
@@ -26,6 +26,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+        env:
+          VITE_AIRCRAFT_PROXY: ${{ vars.AIRCRAFT_PROXY }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

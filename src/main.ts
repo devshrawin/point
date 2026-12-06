@@ -1,3 +1,4 @@
+import './pwa';
 import './style.css';
 import { mountApp } from './ui/app';
 import { toast } from './ui/toast';
