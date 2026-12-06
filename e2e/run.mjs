@@ -80,6 +80,8 @@ function terrariumTile(z, x, scenario) {
 
 let identifyMode = 'ok';
 const identifyPosts = [];
+const geminiCalls = [];
+const E2E_FAKE_KEY = 'AIzaFAKE-e2e-not-a-real-key-0000';
 const IDENTIFY_MOCK = {
   name: 'Testhorn',
   kind: 'peak',
@@ -90,7 +92,7 @@ const IDENTIFY_MOCK = {
 };
 
 async function routeSynthetic(context, scenario, log) {
-  await context.route(/tile\.openstreetmap\.org|elevation-tiles-prod|overpass-api\.de|api\.adsb\.lol|proxy\.test/, async (route) => {
+  await context.route(/tile\.openstreetmap\.org|elevation-tiles-prod|overpass-api\.de|api\.adsb\.lol|proxy\.test|generativelanguage\.googleapis\.com/, async (route) => {
     const url = route.request().url();
     log.push(url);
     if (url.includes('tile.openstreetmap.org')) return route.fulfill({ contentType: 'image/png', body: blankTile });
@@ -100,6 +102,16 @@ async function routeSynthetic(context, scenario, log) {
     }
     if (url.includes('api.adsb.lol')) {
       return route.fulfill({ contentType: 'application/json', headers: cors, body: JSON.stringify({ now: Date.now(), ac: [planeRec()] }) });
+    }
+    if (url.startsWith('https://generativelanguage.googleapis.com/')) {
+      const h = { ...cors, 'access-control-allow-headers': 'content-type,x-goog-api-key', 'access-control-allow-methods': 'POST, OPTIONS' };
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: h });
+      geminiCalls.push({ url, key: route.request().headers()['x-goog-api-key'], body: route.request().postData() ?? '' });
+      return route.fulfill({
+        contentType: 'application/json',
+        headers: h,
+        body: JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(IDENTIFY_MOCK) }] }, finishReason: 'STOP' }] }),
+      });
     }
     if (url.includes('proxy.test') && url.endsWith('/identify')) {
       const h = { ...cors, 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-expose-headers': 'Retry-After' };
@@ -620,6 +632,55 @@ try {
     console.log('ok  identify scenario');
   }
 
+  // Scenario 6b: direct Gemini with the user's own key (no proxy): friendly empty state, key entry, mask, call, remove.
+  {
+    const proxyPostsBefore = identifyPosts.length;
+    const { context, page, errors } = await openApp(browser, base, 'flat', { settings: { aiIdentify: true, identifyProvider: 'gemini-key' } });
+    await setRange(page, 'debug-heading', 0);
+    await setRange(page, 'debug-pitch', 15);
+    await page.locator('.pt-ar-pill', { hasText: 'Testhorn' }).waitFor({ state: 'visible', timeout: 15000 });
+    const btn = page.locator('[data-testid="identify-button"]');
+    const card = page.locator('[data-testid="identify-card"]');
+    await btn.click();
+    await page.locator('.pt-id-consent .pt-id-primary').click();
+    await card.locator('.pt-id-error').waitFor();
+    assert.match(await card.locator('.pt-id-error').innerText(), /Add a Gemini key or proxy in Settings to use Identify/);
+    assert.equal(geminiCalls.length, 0, 'no call without a key');
+    await card.getByRole('button', { name: 'Close' }).click();
+    await page.locator('[data-testid="more-button"]').click();
+    await page.locator('[data-testid="settings-button"]').click();
+    await page.locator('[data-testid="advanced-toggle"]').click();
+    const keyInput = page.locator('[data-testid="set-gemini-key"]');
+    assert.equal(await keyInput.getAttribute('type'), 'password');
+    assert.match(await page.locator('[data-testid="gemini-key-warning"]').innerText(), /sent only to Google/);
+    await keyInput.fill(E2E_FAKE_KEY);
+    await keyInput.blur();
+    const maskedText = await page.locator('[data-testid="gemini-key-masked"]').innerText();
+    assert.ok(maskedText.includes('AIza') && !maskedText.includes(E2E_FAKE_KEY), `masked key: ${maskedText}`);
+    assert.equal(await keyInput.inputValue(), '', 'key field cleared after save');
+    const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }));
+    assert.equal((stored.match(/AIzaFAKE/g) ?? []).length, 1, 'key stored exactly once (own localStorage entry)');
+    assert.ok(!(await page.evaluate(() => localStorage.getItem('point.settings.v1'))).includes('AIzaFAKE'), 'key not in settings blob');
+    await page.getByRole('button', { name: 'Done' }).last().click();
+    await btn.click();
+    await card.locator('.pt-id-title', { hasText: 'Testhorn' }).waitFor();
+    assert.equal(geminiCalls.length, 1, 'one direct Gemini call');
+    assert.equal(geminiCalls[0].key, E2E_FAKE_KEY, 'key sent in x-goog-api-key header');
+    assert.ok(!geminiCalls[0].url.includes('AIzaFAKE') && !geminiCalls[0].body.includes('AIzaFAKE'), 'key not in url/body');
+    assert.ok(geminiCalls[0].url.includes('/gemini-3.8-flash:generateContent'), 'default model');
+    assert.equal(identifyPosts.length, proxyPostsBefore, 'proxy untouched');
+    await card.getByRole('button', { name: 'Close' }).click();
+    await page.locator('[data-testid="more-button"]').click();
+    await page.locator('[data-testid="settings-button"]').click();
+    if (!(await page.locator('[data-testid="gemini-key-clear"]').isVisible())) await page.locator('[data-testid="advanced-toggle"]').click();
+    await page.locator('[data-testid="gemini-key-clear"]').click();
+    assert.equal(await page.evaluate(() => Object.keys(localStorage).some((k) => /gemini/i.test(k))), false, 'key removed');
+    const real = errors.filter((e) => !/Failed to load resource/i.test(e));
+    assert.deepEqual(real, [], `no page errors: ${real}`);
+    await context.close();
+    console.log('ok  identify direct-gemini scenario');
+  }
+
   // Scenario 7: accessibility smoke (no axe-core offline: small in-page checker + dialog keyboard behaviour).
   {
     const { context, page, errors } = await openApp(browser, base, 'flat', { settings: { aircraftProxy: 'https://proxy.test', aiIdentify: true } });
@@ -674,7 +735,7 @@ try {
 
     // Tap targets: toolbar controls >= 44px.
     const small = await page.evaluate(() =>
-      [...document.querySelectorAll('.toolbar-row .btn, .pt-cap-shutter, .pt-id-btn, .hc-primary, .disc-toggle')].map((b) => [b.getAttribute('aria-label') ?? b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.width < 44 || r.height < 44).map(([n]) => n));
+      [...document.querySelectorAll('.toolbar-row .btn, .pt-cap-shutter, .pt-id-btn, .hc-primary, .hc-details .disc-toggle')].map((b) => [b.getAttribute('aria-label') ?? b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.width < 44 || r.height < 44).map(([n]) => n));
     assert.deepEqual(small, [], 'toolbar tap targets >= 44px');
 
     // Each sheet: opens as a labelled modal dialog, focus moves in and stays in (Tab trap), Escape closes, focus returns.

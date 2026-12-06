@@ -46,3 +46,19 @@ const btn = createIdentifyButton(controlsEl, {
 Settings: reuse the aircraft proxy URL (same worker); the client appends `/identify`. The
 worker needs `ANTHROPIC_API_KEY` and `ALLOWED_ORIGINS` (it refuses `/identify` otherwise).
 Privacy: frame + location leave the device on every tap — keep the consent prompt.
+
+
+## Providers (Claude / Gemini)
+
+`identifyTarget({ provider })`: `'claude'` (default) and `'gemini'` go through the proxy (`provider` is sent
+in the body; the worker needs `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`, see `proxy/README.md`);
+`'gemini-key'` is "bring your own key": the browser calls
+`https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` directly (Google answers the
+CORS preflight for any origin and allows the `x-goog-api-key` header; verified 2026-12). Default model
+`gemini-3.8-flash` (`DEFAULT_GEMINI_MODEL`), overridable in Settings > Advanced.
+
+- `shared.ts` — system prompt, user prompt, `parseAnswer`, Gemini request/response helpers; the prompt is
+  asserted identical to `proxy/worker.js` in `gemini.test.ts`.
+- `geminiKey.ts` — key kept only in `localStorage['point.identify.geminiKey']` (not in Settings, so never
+  in the settings blob; sent only in the `x-goog-api-key` header, never in a URL, log or capture).
+- `settingsUi.ts` — provider select, masked key, remove button, model override (inserted in Settings > Advanced).

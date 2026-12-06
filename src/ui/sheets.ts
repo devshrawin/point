@@ -85,6 +85,13 @@ export interface SettingsHooks {
 }
 
 export class SettingsSheet extends Sheet {
+  /** Advanced starts collapsed every time the sheet is opened. */
+  private collapseAdvanced: () => void = () => undefined;
+  override hide(): void {
+    super.hide();
+    this.collapseAdvanced();
+  }
+
   constructor(s: Settings, declination: () => number, onChange: (s: Settings) => void, hooks: SettingsHooks) {
     super('Settings', 'settings-sheet');
     const set = <K extends keyof Settings>(k: K, v: Settings[K]) => {
@@ -154,6 +161,7 @@ export class SettingsSheet extends Sheet {
       el('p', { class: 'fine' }, 'If labels drift sideways when you turn, adjust this until they stay on the right things.'),
     );
     const adv = disclosure({ label: 'Advanced', content: advanced, testId: 'advanced-toggle', class: 'adv' });
+    this.collapseAdvanced = () => adv.setOpen(false);
 
     this.body.append(
       el('h3', {}, 'What to show'),
