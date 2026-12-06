@@ -6,6 +6,8 @@
 // Also hosts POST /identify ("What is that?"): relays a camera frame + geo context to the
 // Claude Messages API with a server-side key (env.ANTHROPIC_API_KEY). See README.md.
 
+import Anthropic from '@anthropic-ai/sdk';
+
 const UPSTREAMS = [
   (lat, lon, nm) => `https://api.adsb.lol/v2/lat/${lat}/lon/${lon}/dist/${nm}`,
   (lat, lon, nm) => `https://opendata.adsb.fi/api/v2/lat/${lat}/lon/${lon}/dist/${nm}`,
@@ -30,10 +32,10 @@ function num(v, min, max) {
 // POST /identify
 // ---------------------------------------------------------------------------------------
 
-const DEFAULT_MODEL = 'claude-haiku-5-5'; // cheapest current vision model; override via IDENTIFY_MODEL
+const DEFAULT_MODEL = 'claude-opus-5-5'; // override via IDENTIFY_MODEL (e.g. claude-haiku-5-5 is ~40x cheaper)
+const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 const MAX_BODY_BYTES = 1.5 * 1024 * 1024;
 const UPSTREAM_TIMEOUT_MS = 20_000;
-const MAX_TOKENS = 400;
 const DEFAULT_RATE_PER_MIN = 10;
 
 const SYSTEM_PROMPT = `You identify what a smartphone camera is pointing at, for a navigation/AR app.
@@ -146,11 +148,20 @@ function isJpegBase64(b64) {
   }
 }
 
-/** Per-model request options. Haiku 5.5 / Sonnet 5.5 think by default, which would eat max_tokens. */
+/**
+ * Per-model request options. Never send temperature/top_p/top_k.
+ * - Opus 5.5: thinking cannot be disabled (omit it); thinking shares max_tokens, so leave headroom.
+ * - Sonnet 5.5 / Haiku 5.5: set thinking explicitly (valid at effort high or below).
+ */
 function modelOptions(model) {
-  if (/^claude-haiku-5/.test(model)) return { thinking: { type: 'disabled' }, output_config: { effort: 'low' } };
-  if (/^claude-sonnet-5-5/.test(model)) return { thinking: { type: 'between_tools' }, output_config: { effort: 'low' } };
-  return {};
+  if (/^claude-opus-5-5/.test(model)) return { max_tokens: 2000, output_config: { effort: 'low' }, fallbacks: 'default' };
+  if (/^claude-sonnet-5-5/.test(model)) {
+    return { max_tokens: 1000, thinking: { type: 'between_tools' }, output_config: { effort: 'low' }, fallbacks: 'default' };
+  }
+  if (/^claude-haiku-5-5/.test(model)) {
+    return { max_tokens: 600, thinking: { type: 'disabled' }, output_config: { effort: 'low' } };
+  }
+  return { max_tokens: 1000 };
 }
 
 function cleanList(v, maxItems, maxLen) {
@@ -192,7 +203,7 @@ function parseAnswer(text) {
   };
 }
 
-async function handleIdentify(req, env, CORS) {
+async function handleIdentify(req, env, CORS, createClient) {
   const json = (obj, status = 200, extra = {}) =>
     new Response(JSON.stringify(obj), {
       status,
@@ -233,11 +244,11 @@ async function handleIdentify(req, env, CORS) {
   if (error) return err(400, error);
 
   const model = String(env.IDENTIFY_MODEL || DEFAULT_MODEL);
+  const opts = modelOptions(model);
   const payload = {
     model,
-    max_tokens: MAX_TOKENS,
     system: SYSTEM_PROMPT,
-    ...modelOptions(model),
+    ...opts,
     messages: [
       {
         role: 'user',
@@ -249,53 +260,55 @@ async function handleIdentify(req, env, CORS) {
     ],
   };
 
-  let r;
+  const client = createClient(env);
+  let message;
   try {
-    r = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': env.ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    });
+    // Server-side fallbacks are a beta feature; models without them use the plain endpoint.
+    message = opts.fallbacks
+      ? await client.beta.messages.create({ ...payload, betas: [FALLBACK_BETA] })
+      : await client.messages.create(payload);
   } catch (e) {
-    const timeout = e?.name === 'TimeoutError' || e?.name === 'AbortError';
-    return err(502, timeout ? 'upstream timeout' : 'upstream unreachable');
+    return mapUpstreamError(e, err);
   }
 
-  if (r.status === 429) return err(429, 'upstream rate limited', { 'Retry-After': r.headers.get('Retry-After') ?? '10' });
-  if (!r.ok) {
-    let detail = '';
-    try {
-      detail = String((await r.json())?.error?.message ?? '').slice(0, 200);
-    } catch {
-      /* ignore */
-    }
-    // Never leak key problems verbatim to browsers.
-    const msg = r.status === 401 || r.status === 403 ? 'upstream auth error' : `upstream error ${r.status}${detail ? `: ${detail}` : ''}`;
-    return err(502, msg);
-  }
-
-  let data;
-  try {
-    data = await r.json();
-  } catch {
-    return err(502, 'upstream returned invalid JSON');
-  }
-  if (data?.stop_reason === 'refusal') {
+  if (message?.stop_reason === 'refusal') {
     return json({ name: null, kind: null, confidence: 0, summary: 'The model declined to answer for this image.', facts: [], usedContext: [] });
   }
-  const answer = (Array.isArray(data?.content) ? data.content : [])
+  // Only text blocks; skip thinking / fallback blocks. On max_tokens we parse whatever text arrived.
+  const answer = (Array.isArray(message?.content) ? message.content : [])
     .filter((b) => b?.type === 'text' && typeof b.text === 'string')
     .map((b) => b.text)
     .join('\n');
+  if (message?.stop_reason === 'max_tokens' && !answer.trim()) {
+    return json({ name: null, kind: null, confidence: 0, summary: 'The model ran out of room before answering; try again.', facts: [], usedContext: [] });
+  }
   return json(parseAnswer(answer));
 }
 
-export default {
+function mapUpstreamError(e, err) {
+  if (e instanceof Anthropic.RateLimitError) {
+    const ra = e.headers?.get?.('retry-after') ?? '10';
+    return err(429, 'upstream rate limited', { 'Retry-After': String(ra) });
+  }
+  if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) {
+    return err(502, 'upstream auth error'); // never leak key problems verbatim to browsers
+  }
+  if (e instanceof Anthropic.APIConnectionTimeoutError) return err(502, 'upstream timeout');
+  if (e instanceof Anthropic.APIConnectionError) return err(502, 'upstream unreachable');
+  if (e instanceof Anthropic.APIError) return err(502, `upstream error ${e.status ?? ''}`.trim());
+  return err(502, 'upstream error');
+}
+
+// Re-exported so tests construct error classes from the exact SDK copy the worker uses.
+export { Anthropic };
+
+export function createClient(env) {
+  return new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: UPSTREAM_TIMEOUT_MS });
+}
+
+/** Worker factory; tests inject a fake `createClient` so the SDK's network layer is never hit. */
+export function createWorker({ createClient: make = createClient } = {}) {
+  return {
   async fetch(req, env) {
     // Optional allowlist: ALLOWED_ORIGINS="https://a.example,https://b.example". Unset → '*'.
     const allowed = (env?.ALLOWED_ORIGINS ?? '')
@@ -315,7 +328,7 @@ export default {
       CORS = corsFor(origin);
     }
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
-    if (new URL(req.url).pathname === '/identify') return handleIdentify(req, env, CORS);
+    if (new URL(req.url).pathname === '/identify') return handleIdentify(req, env, CORS, make);
     if (req.method !== 'GET') return new Response('method not allowed', { status: 405, headers: CORS });
 
     const q = new URL(req.url).searchParams;
@@ -353,4 +366,7 @@ export default {
     }
     return new Response('upstream error', { status: 502, headers: CORS });
   },
-};
+  };
+}
+
+export default createWorker();

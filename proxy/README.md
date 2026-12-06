@@ -43,6 +43,7 @@ The same worker relays a camera frame plus location context to the Claude Messag
 
 ```bash
 cd proxy
+npm install                                    # installs @anthropic-ai/sdk + wrangler
 npx wrangler secret put ANTHROPIC_API_KEY      # paste your key when prompted
 ```
 
@@ -51,7 +52,7 @@ npx wrangler secret put ANTHROPIC_API_KEY      # paste your key when prompted
 ```toml
 [vars]
 ALLOWED_ORIGINS = "https://point.example.com,http://localhost:5173"   # REQUIRED for /identify
-IDENTIFY_MODEL = "claude-haiku-5-5"        # optional; default claude-haiku-5-5
+IDENTIFY_MODEL = "claude-haiku-5-5"        # optional; default claude-opus-5-5
 IDENTIFY_RATE_PER_MIN = "10"               # optional; per-IP, best effort; 0 disables
 ```
 
@@ -68,10 +69,26 @@ IDENTIFY_RATE_PER_MIN = "10"               # optional; per-IP, best effort; 0 di
 - The per-IP limiter is an in-memory Map per Worker isolate: a speed bump, not a guarantee.
   For hard limits use Cloudflare Rate Limiting rules.
 
-Cost: the default model (Haiku 5.5, about $0.10 / $0.50 per million input / output tokens at the
-time of writing) costs a small fraction of a cent per tap (one downscaled image is roughly 1-1.5k
-input tokens, plus at most 400 output tokens). Larger models (e.g. `claude-sonnet-5-5`) are
-more accurate and cost more; check current pricing before switching.
+Model and cost: the worker uses the official `@anthropic-ai/sdk` (`maxRetries: 1`, 20 s timeout).
+The default model is `claude-opus-5-5` (about $4 / $20 per million input / output tokens). If cost
+matters more than accuracy, set `IDENTIFY_MODEL = "claude-haiku-5-5"`: it is roughly 40x cheaper
+($0.10 / $0.50 per MTok) and costs a small fraction of a cent per tap (one downscaled image is about
+1-1.5k input tokens). `claude-sonnet-5-5` sits in between. Check current pricing before switching.
+
+Per-model request options (set automatically; temperature/top_p/top_k are never sent):
+
+| Model | max_tokens | thinking | effort | server-side fallbacks |
+| --- | --- | --- | --- | --- |
+| `claude-opus-5-5` (default) | 2000 | omitted (cannot be disabled; shares the budget) | low | yes |
+| `claude-sonnet-5-5` | 1000 | `between_tools` | low | yes |
+| `claude-haiku-5-5` | 600 | `disabled` | low | no |
+| anything else | 1000 | omitted | omitted | no |
+
+Fallbacks use `client.beta.messages.create` with `betas: ['server-side-fallback-2026-07-01']` and
+`fallbacks: 'default'`. A `refusal` stop reason returns a polite null answer; `max_tokens` parses
+whatever text arrived (or a short "ran out of room" summary). Upstream errors map to: `429` for rate
+limits (with `Retry-After`), `502` for auth/permission ("upstream auth error"), timeout, connection
+and other API errors.
 
 Privacy: each tap sends the camera frame and the user's location, heading and nearby place
 names to Anthropic through your worker. The worker stores nothing and logs nothing itself, but
