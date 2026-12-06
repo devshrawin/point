@@ -31,6 +31,7 @@ import { startCamera } from '../sensors/camera';
 import { GeoSensor, type Position } from '../sensors/geo';
 import { OrientationSensor, type OrientationState } from '../sensors/orientation';
 import { buildDebugPanel } from './debug';
+import { effectiveHfov } from './fov';
 import { el, formatDistance } from './dom';
 import { Hud, type PoiTarget, type UiTarget } from './hud';
 import { LocksSheet, MoreSheet, SettingsSheet } from './sheets';
@@ -48,6 +49,10 @@ const LAYER_MS = 100;
 const POI_REFRESH_M = 1000;
 /** Max heading change between the raycast input and the live heading for a Lock to be accepted. */
 const LOCK_MAX_STALE_DEG = 1.5;
+const LOCK_MAX_STALE_PITCH_DEG = 0.3;
+const PENDING_LOCK_TIMEOUT_MS = 2000;
+const SETTINGS_DEBOUNCE_MS = 150;
+const GROUND_RECHECK_M = 20;
 
 /** Manual distance slider: 0..1000 maps logarithmically to 10 m..50 km. */
 const sliderToDist = (v: number): number => 10 * 5000 ** (v / 1000);
@@ -77,6 +82,12 @@ export function mountApp(root: HTMLElement): void {
   let autoResult: TargetEstimate | null = null;
   let poiTarget: Poi | null = null;
   let pendingLock = false;
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  let mapDirty = true;
+  let hfov = settings.fov;
+  let prevShowPois = settings.showPois;
+  let prevEyeHeight = settings.eyeHeight;
+  let settingsTimer: ReturnType<typeof setTimeout> | undefined;
   let pos: Position | null = null;
   let map: PointMap | null = null;
   let declAt: LatLon | null = null;
@@ -92,6 +103,20 @@ export function mountApp(root: HTMLElement): void {
   let groundBusy = false;
   let sharedFly: LatLon | null = null;
 
+  function setPending(on: boolean): void {
+    pendingLock = on;
+    if (pendingTimer) clearTimeout(pendingTimer);
+    pendingTimer = undefined;
+    if (on) {
+      pendingTimer = setTimeout(() => {
+        pendingTimer = undefined;
+        if (!pendingLock) return;
+        pendingLock = false;
+        toast("Couldn't get a steady fix", 'warn');
+      }, PENDING_LOCK_TIMEOUT_MS);
+    }
+  }
+
   const orientationSettings = () => ({ useDeclination: settings.useDeclination, headingOffset: settings.headingOffset });
 
   // ---- core services ----
@@ -100,22 +125,37 @@ export function mountApp(root: HTMLElement): void {
     (r) => {
       autoResult = r;
       dirty = true;
-      if (pendingLock) lock();
+      mapDirty = true;
+      if (pendingLock) {
+        if (r.method === 'none') {
+          setPending(false);
+          toast("Couldn't get a steady fix", 'warn');
+        } else lock();
+      }
     },
     (e) => {
       autoResult = null; // never show or lock a stale target after a failed lookup
+      setPending(false);
       dirty = true;
+      mapDirty = true;
       toast(`Elevation lookup failed: ${e.message}`, 'error');
     },
   );
 
   const hud = new Hud();
-  hud.fov = settings.fov;
+  hud.fov = hfov;
   orientation.settings = orientationSettings();
 
   // ---- DOM ----
   const video = el('video', { class: 'camera', playsinline: true, muted: true, autoplay: true, 'data-testid': 'camera' });
   video.muted = true;
+  const updateFov = (): void => {
+    hfov = effectiveHfov(settings.fov, video.videoWidth, video.videoHeight, camW, camH);
+    hud.fov = hfov;
+    dirty = true;
+  };
+  video.addEventListener('loadedmetadata', updateFov);
+  video.addEventListener('resize', updateFov);
   const cameraPane = el('div', { class: 'pane pane-camera' }, video);
   // Layer stack over the video (lowest first): sky, AR POIs, aircraft, HUD.
   const sky = createSkyLayer(cameraPane);
@@ -164,7 +204,7 @@ export function mountApp(root: HTMLElement): void {
     () => orientation.getDeclination(),
     (s) => {
       Object.assign(settings, s);
-      applySettings();
+      scheduleApplySettings();
     },
     { getSunPose },
   );
@@ -209,7 +249,7 @@ export function mountApp(root: HTMLElement): void {
   const tri = createTriangulatePanel(root, {
     getPose: () => {
       const cp = correctedPose(orientation.state);
-      return pos && cp ? { lat: pos.lat, lon: pos.lon, accuracy: pos.accuracy, heading: cp.heading, pitch: cp.pitch } : null;
+      return pos && cp ? { lat: pos.lat, lon: pos.lon, accuracy: pos.accuracy, heading: cp.heading, pitch: cp.pitch, headingSigmaDeg: orientation.state.accuracyDeg } : null;
     },
     onSavePin(p) {
       locks.push({
@@ -236,7 +276,10 @@ export function mountApp(root: HTMLElement): void {
       tri.close();
     },
   });
+  let triPhase = tri.session.getSnapshot().phase;
   tri.session.subscribe((s) => {
+    if (s.phase === triPhase) return;
+    triPhase = s.phase;
     if (s.phase !== 'result') map?.clearTri();
   });
 
@@ -272,7 +315,7 @@ export function mountApp(root: HTMLElement): void {
   let poiNextTry = 0;
   ar.setOnSelect((poi) => {
     poiTarget = poi;
-    pendingLock = false;
+    setPending(false);
     toast(`Target: ${poi.name}`);
     dirty = true;
   });
@@ -301,17 +344,28 @@ export function mountApp(root: HTMLElement): void {
   async function computeVisibility(): Promise<void> {
     if (!pos) return;
     const here = { lat: pos.lat, lon: pos.lon };
-    const eye = { ...here, elev: eyeElev() };
-    const cands = pois.map((p) => ({
+    let ground: number;
+    try {
+      ground = await terrain.getElevation(here.lat, here.lon, 12);
+    } catch {
+      return; // no elevation: leave visibility as is (POIs stay visible)
+    }
+    if (groundElev === null) {
+      groundElev = ground;
+      groundAt = here;
+    }
+    const eye = { ...here, elev: ground + settings.eyeHeight };
+    const cands = pois.filter((p) => p.elev !== undefined).map((p) => ({
       id: p.id,
       lat: p.lat,
       lon: p.lon,
-      elev: (p.elev ?? 0) + (p.heightAboveGround ?? 0),
+      elev: (p.elev as number) + (p.heightAboveGround ?? 0),
       priority: poiPriority(p.kind, haversine(here, p), p.elev),
     }));
     const res = await checkVisibility(eye, cands, (la, lo) => terrain.sample(la, lo, 12));
     hidden.clear();
     for (const [id, r] of res) if (!r.visible) hidden.add(id);
+    dirty = true;
   }
 
   // ---- aircraft ----
@@ -361,14 +415,24 @@ export function mountApp(root: HTMLElement): void {
   airLayer.setOnSelect(() => (dirty = true));
 
   // ---- actions ----
+  function scheduleApplySettings(): void {
+    if (settingsTimer) clearTimeout(settingsTimer);
+    settingsTimer = setTimeout(() => {
+      settingsTimer = undefined;
+      applySettings();
+    }, SETTINGS_DEBOUNCE_MS);
+  }
   function applySettings(): void {
     orientation.settings = orientationSettings();
-    hud.fov = settings.fov;
+    updateFov();
     saveSettings(settings);
     estimator.invalidate();
     sky.setVisible(settings.showSky);
-    if (!settings.showPois) ar.update(lastPose ?? ZERO_POSE, { hfovDeg: settings.fov, width: camW, height: camH }, []);
-    else void refreshPois(true);
+    const poiChanged = settings.showPois !== prevShowPois || settings.eyeHeight !== prevEyeHeight;
+    prevShowPois = settings.showPois;
+    prevEyeHeight = settings.eyeHeight;
+    if (!settings.showPois) ar.update(lastPose ?? ZERO_POSE, { hfovDeg: hfov, width: camW, height: camH }, []);
+    else if (poiChanged) void refreshPois(true);
     applyAircraft();
     dirty = true;
   }
@@ -387,7 +451,7 @@ export function mountApp(root: HTMLElement): void {
   }
   function toggleMode(): void {
     poiTarget = null;
-    pendingLock = false;
+    setPending(false);
     mode = mode === 'auto' ? 'manual' : 'auto';
     modeBtn.textContent = mode === 'auto' ? 'Auto' : 'Manual';
     manualRow.classList.toggle('hidden', mode === 'auto');
@@ -437,7 +501,8 @@ export function mountApp(root: HTMLElement): void {
     navCard.classList.add('hidden');
   }
   function persistLocks(): void {
-    saveLocks(locks);
+    const ok = saveLocks(locks) as unknown;
+    if (ok === false) toast("Couldn't save pin — storage full", 'error');
     locksBtn.querySelector('.badge')!.textContent = String(locks.length);
     map?.setLocks(locks);
   }
@@ -459,25 +524,31 @@ export function mountApp(root: HTMLElement): void {
     const cp = correctedPose(o);
     const isPoi = t?.method === 'poi';
     if (!t || t.method === 'none' || !pos || (!isPoi && !cp)) {
+      setPending(false);
       toast('Nothing to lock: aim at the ground, a building or a hill', 'warn');
       return;
     }
     let bearing: number;
     if (t.method === 'poi') bearing = bearingTo(pos, t);
     else {
-      const input = (t as TargetEstimate & { input?: { bearing: number } }).input;
+      const input = (t as TargetEstimate & { input?: { bearing: number; pitch: number; lat: number; lon: number } }).input;
       bearing = input ? input.bearing : cp!.heading;
       if (t.method === 'terrain' || t.method === 'building') {
-        if (input && Math.abs(angleDiff(input.bearing, cp!.heading)) > LOCK_MAX_STALE_DEG) {
+        if (
+          input &&
+          (Math.abs(angleDiff(input.bearing, cp!.heading)) > LOCK_MAX_STALE_DEG ||
+            Math.abs(input.pitch - cp!.pitch) > LOCK_MAX_STALE_PITCH_DEG ||
+            haversine(input, pos) > Math.max(5, pos.accuracy))
+        ) {
           // The cached result belongs to an older aim: wait for the next one.
           if (!pendingLock) toast('Hold steady…', 'info', 1500);
-          pendingLock = true;
+          setPending(true);
           dirty = true;
           return;
         }
       }
     }
-    pendingLock = false;
+    setPending(false);
     locks.push({
       id: newId(),
       ts: Date.now(),
@@ -530,9 +601,11 @@ export function mountApp(root: HTMLElement): void {
     terrain
       .getElevation(p.lat, p.lon, 12)
       .then((v) => {
+        const changed = groundElev === null || Math.abs(v - groundElev) > GROUND_RECHECK_M;
         groundElev = v;
         groundAt = at;
         dirty = true;
+        if (changed && pois.length > 0) void computeVisibility();
       })
       .catch(() => undefined)
       .finally(() => (groundBusy = false));
@@ -587,6 +660,7 @@ export function mountApp(root: HTMLElement): void {
       locks.push({ id, ts: Date.now(), lat: p.lat, lon: p.lon, elevation: null, distance: 0, bearing: 0, method: 'shared', name });
       persistLocks();
     }
+    history.replaceState(null, '', location.pathname + location.search);
     toast(`Shared point loaded: ${name}`);
     sharedFly = p;
     if (map) {
@@ -691,7 +765,7 @@ export function mountApp(root: HTMLElement): void {
       const r = entries[0].contentRect;
       camW = r.width;
       camH = r.height;
-      dirty = true;
+      updateFov();
     });
     ro.observe(cameraPane);
 
@@ -708,7 +782,7 @@ export function mountApp(root: HTMLElement): void {
     if (!pos) return;
     if (navPin && navArrow && cp) navArrow.update(navInfo(pos, cp.heading, navPin));
     if (!cp || camW < 2 || camH < 2) return;
-    const cam = { hfovDeg: settings.fov, width: camW, height: camH };
+    const cam = { hfovDeg: hfov, width: camW, height: camH };
     const e = eyeElev();
     const pose = { lat: pos.lat, lon: pos.lon, eyeElev: e, ...cp };
     lastPose = pose;
@@ -723,29 +797,34 @@ export function mountApp(root: HTMLElement): void {
   function frame(now: number): void {
     requestAnimationFrame(frame);
     const due = now - lastLayer >= LAYER_MS;
-    if (!dirty && !due) return;
+    if (!dirty && !mapDirty && !due) return;
     const wasDirty = dirty;
     dirty = false;
     const o = orientation.state;
     const cp = correctedPose(o);
-    updateLayers(cp, now);
-    if (!wasDirty) return;
-    if (pos && cp) {
-      estimator.update({
-        lat: pos.lat,
-        lon: pos.lon,
-        eyeHeight: settings.eyeHeight,
-        bearing: cp.heading,
-        pitch: cp.pitch,
-        accuracyDeg: o.accuracyDeg,
-        useBuildings: settings.buildings,
-      });
+    if (due || wasDirty) updateLayers(cp, now);
+    let t: UiTarget | null = null;
+    if (wasDirty) {
+      mapDirty = true;
+      if (pos && cp) {
+        estimator.update({
+          lat: pos.lat,
+          lon: pos.lon,
+          eyeHeight: settings.eyeHeight,
+          bearing: cp.heading,
+          pitch: cp.pitch,
+          accuracyDeg: o.accuracyDeg,
+          useBuildings: settings.buildings,
+        });
+      }
+      t = currentTarget();
+      hud.update(cp ? { ...o, pitch: cp.pitch } : o, t, pos !== null);
+      hud.actions.classList.toggle('hidden', !poiTarget);
     }
-    const t = currentTarget();
-    hud.update(cp ? { ...o, pitch: cp.pitch } : o, t, pos !== null);
-    hud.actions.classList.toggle('hidden', !poiTarget);
-    if (map && pos && now - lastMapUpdate >= MAP_UPDATE_MS) {
+    if (mapDirty && map && pos && now - lastMapUpdate >= MAP_UPDATE_MS) {
       lastMapUpdate = now;
+      mapDirty = false;
+      t = t ?? currentTarget();
       const u = t?.uncertainty;
       map.update({
         user: pos,
@@ -761,6 +840,6 @@ export function mountApp(root: HTMLElement): void {
             }
           : null,
       });
-    } else if (map && pos) dirty = true; // retry once the map throttle elapses
+    } else if (!map || !pos) mapDirty = false;
   }
 }

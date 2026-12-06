@@ -76,7 +76,7 @@ export class Hud {
     el('button', { class: 'banner-close', 'aria-label': 'Dismiss', 'data-testid': 'calib-dismiss', onclick: () => { this.bannerDismissed = true; this.banner.classList.add('hidden'); } }, '✕'),
   );
   private bannerDismissed = false;
-  fov = 63;
+  fov = 53;
 
   constructor() {
     this.root = el(

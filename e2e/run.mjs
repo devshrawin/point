@@ -298,8 +298,10 @@ try {
     const closeSheet = () => page.getByRole('button', { name: 'Done' }).last().click();
     await openSettings();
     await page.locator('[data-testid="set-sky"]').uncheck();
+    await canvas.waitFor({ state: 'hidden', timeout: 3000 }); // settings apply is debounced
     assert.equal(await canvas.isVisible(), false, 'sky hidden when toggled off');
     await page.locator('[data-testid="set-sky"]').check();
+    await canvas.waitFor({ state: 'visible', timeout: 3000 });
     assert.ok(await canvas.isVisible(), 'sky visible when toggled on');
     // Sun calibration control shows the safety text.
     assert.ok(await page.locator('.pt-sky-calibrate').count(), 'sun calibrate button in settings');
