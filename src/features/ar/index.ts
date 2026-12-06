@@ -1,6 +1,6 @@
 export { projectToScreen } from './project';
 export type { ArPose, ArTarget, ArCamera, Projection } from './project';
-export { createPoiService, parseOverpass, buildQuery } from './pois';
+export { createPoiService, parseOverpass, buildQuery, NEAR_SELF_M, isNearSelf, awayFromSelf } from './pois';
 export type { Poi, PoiKind, PoiService, PoiServiceOptions, OverpassFetcher } from './pois';
 export { lineOfSight, checkVisibility } from './visibility';
 export type { TerrainSampler, EyePoint, TopPoint, LosResult, LosOptions, VisibilityCandidate } from './visibility';

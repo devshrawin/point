@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { confidenceWords, directionWord, friendlyDistance, nearestPoiName, roughDistance, shortDistance, type UiTarget } from './hud';
+import { confidenceWords, directionWord, friendlyDistance, poiOnAimName, roughDistance, shortDistance, type UiTarget } from './hud';
 import type { Poi } from '../features/ar';
+import { destination } from '../geo/math';
 
 describe('friendlyDistance', () => {
   it('speaks in plain words', () => {
@@ -53,11 +54,37 @@ describe('confidenceWords', () => {
   it('is a rough guess when the compass is poor', () => expect(confidenceWords(t(900, 1100), 40)).toBe('Rough guess'));
 });
 
-describe('nearestPoiName', () => {
-  const poi = (name: string, lat: number, lon: number): Poi => ({ id: name, name, kind: 'peak', lat, lon });
-  it('names the closest place within reach, else null', () => {
-    const pois = [poi('Near', 46.0001, 8), poi('Far', 46.5, 8)];
-    expect(nearestPoiName(pois, 46, 8, 3000)).toBe('Near');
-    expect(nearestPoiName([poi('Far', 46.5, 8)], 46, 8, 3000)).toBeNull();
+describe('poiOnAim (naming what you aim at)', () => {
+  const poi = (name: string, p: { lat: number; lon: number }, kind: Poi['kind'] = 'peak'): Poi => ({ id: name, name, kind, ...p });
+  const obs = { lat: 19.07, lon: 72.87 };
+  const at = (brg: number, d: number) => destination(obs, brg, d);
+  const target = (brg: number, d: number) => ({ ...at(brg, d), distance: d });
+
+  it('ignores the place the user is at, even when the hit is right next to it', () => {
+    const home = poi('My Tower', at(0, 60), 'building');
+    expect(poiOnAimName([home], obs, target(0, 80))).toBeNull();
+    expect(poiOnAimName([home], obs, target(90, 300))).toBeNull();
+  });
+  it('names a far peak on the bearing', () => {
+    expect(poiOnAimName([poi('Far Peak', at(45, 20_000))], obs, target(45, 19_400))).toBe('Far Peak');
+    expect(poiOnAimName([poi('Far Peak', at(45.8, 20_000))], obs, target(45, 19_400))).toBe('Far Peak'); // within 1.5°
+  });
+  it('does not name a place hidden behind a nearer hit', () => {
+    expect(poiOnAimName([poi('Far Peak', at(45, 20_000))], obs, target(45, 3000))).toBeNull();
+  });
+  it('does not name a place well in front of the hit', () => {
+    expect(poiOnAimName([poi('Mast', at(45, 1000), 'tower')], obs, target(45, 5000))).toBeNull();
+  });
+  it('does not name an off-bearing place', () => {
+    expect(poiOnAimName([poi('Side Peak', at(50, 20_000))], obs, target(45, 20_000))).toBeNull();
+    // Near places get lateral slack (80 m at 500 m ≈ 9°)…
+    expect(poiOnAimName([poi('Temple', at(52, 500), 'landmark')], obs, target(45, 520))).toBe('Temple');
+    // …but not beyond it.
+    expect(poiOnAimName([poi('Temple', at(60, 500), 'landmark')], obs, target(45, 520))).toBeNull();
+  });
+  it('picks the smallest angular error, and nothing without an observer', () => {
+    const pois = [poi('A', at(44, 10_000)), poi('B', at(45.2, 10_500))];
+    expect(poiOnAimName(pois, obs, target(45, 10_000))).toBe('B');
+    expect(poiOnAimName(pois, null, target(45, 10_000))).toBeNull();
   });
 });

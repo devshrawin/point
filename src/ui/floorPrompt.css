@@ -1,0 +1,44 @@
+/* "What floor are you on?" card: dark glass like the sheets (sheet.css / more.css), under the top bar. */
+.pt-floorq {
+  position: fixed;
+  left: calc(var(--sal) + 12px);
+  right: calc(var(--sar) + 12px);
+  top: calc(var(--sat) + 60px);
+  z-index: 22; /* above top/bottom bars (20), below map card (25), sheets (35) and toasts (40) */
+  max-width: 400px;
+  margin: 0 auto;
+  padding: 14px 14px 12px 16px;
+  border-radius: 22px;
+  color: #fff;
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.01em;
+  background: rgba(28, 28, 30, 0.78);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  backdrop-filter: blur(28px) saturate(170%);
+  border: 0.5px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.35);
+  animation: pt-floorq-in 0.45s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.pt-floorq.out { opacity: 0; transform: translateY(-10px); transition: opacity 0.22s, transform 0.22s; pointer-events: none; }
+.pt-floorq * { box-sizing: border-box; }
+@keyframes pt-floorq-in { from { opacity: 0; transform: translateY(-14px); } }
+.pt-floorq-head { display: flex; align-items: flex-start; gap: 8px; }
+.pt-floorq-text { flex: 1; min-width: 0; }
+.pt-floorq-title { margin: 2px 0 2px; font-size: 17px; font-weight: 600; line-height: 1.25; }
+.pt-floorq-hint { margin: 0; font-size: 13px; line-height: 1.3; color: rgba(235, 235, 245, 0.6); }
+.pt-floorq button { font: inherit; color: #fff; border: 0; background: none; cursor: pointer; touch-action: manipulation; }
+.pt-floorq-x { position: relative; flex: none; width: 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.12) !important; font-size: 13px; color: rgba(235, 235, 245, 0.7) !important; }
+.pt-floorq-x::after { content: ''; position: absolute; inset: -7px; } /* 44px hit area */
+.pt-floorq-row { display: flex; justify-content: center; margin: 12px 0 12px; }
+.pt-floorq-stepper { display: flex; align-items: center; background: rgba(255, 255, 255, 0.1); border-radius: 12px; height: 44px; }
+.pt-floorq-step { width: 52px; height: 44px; font-size: 24px !important; font-weight: 500; }
+.pt-floorq-step:active { opacity: 0.5; }
+.pt-floorq-step:disabled { opacity: 0.3; cursor: default; }
+.pt-floorq-v { min-width: 92px; text-align: center; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pt-floorq-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pt-floorq-btn { height: 44px; border-radius: 14px; background: rgba(255, 255, 255, 0.12) !important; font-size: 16px; font-weight: 600; }
+.pt-floorq-btn.primary { background: #0a84ff !important; }
+.pt-floorq-btn:active { opacity: 0.7; }
+.pt-floorq button:focus-visible { outline: 2px solid #0a84ff; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .pt-floorq { animation: none; } .pt-floorq.out { transition: none; } }

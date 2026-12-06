@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BuildingStore, OverpassError, buildingHeight, firstBuildingHit, parseBuildings, type Building } from './buildings';
+import { BuildingStore, OverpassError, buildingAt, buildingHeight, buildingLevels, fetchBuildingAt, firstBuildingHit, parseBuildings, type Building } from './buildings';
 import { TargetEstimator, changedEnough } from './estimator';
 import { destination, haversine, toRad, curvatureDrop } from './math';
 import { estimateTarget } from './raycast';
@@ -151,6 +151,25 @@ describe('buildings', () => {
     expect(buildingHeight({ 'building:levels': '5' })).toBeCloseTo(16);
     expect(buildingHeight({})).toBe(10);
     expect(parseBuildings({ elements: [{ type: 'way', id: 1, geometry: [{ lat: 0, lon: 0 }] }] })).toHaveLength(0);
+  });
+
+  it('levels: tagged storeys, else from a tagged height, else unknown', () => {
+    expect(buildingLevels({ 'building:levels': '14' })).toBe(14);
+    expect(buildingLevels({ height: '48' })).toBe(15);
+    expect(buildingLevels({})).toBeUndefined();
+  });
+
+  it('finds the building the user stands in', async () => {
+    const tower = { ...square(0, 0, 15, 45), id: 7, levels: 14 };
+    const other = { ...square(0, 100, 10, 20), id: 8 };
+    expect(buildingAt([other, tower], origin)?.id).toBe(7);
+    expect(buildingAt([other], origin)).toBeNull();
+    const ring = tower.ring.map((p) => ({ lat: p.lat, lon: p.lon }));
+    const b = await fetchBuildingAt(origin, async (q) => {
+      expect(q).toMatch(/around:40,46\.500000,8\.000000/);
+      return { elements: [{ type: 'way', id: 9, tags: { building: 'apartments', 'building:levels': '14' }, geometry: ring }] };
+    });
+    expect(b).toMatchObject({ id: 9, levels: 14 });
   });
 
   it('caches per cell: second load makes no request', async () => {

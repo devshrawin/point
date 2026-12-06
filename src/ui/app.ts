@@ -1,4 +1,4 @@
-import { BuildingStore } from '../geo/buildings';
+import { BuildingStore, fetchBuildingAt, type Building } from '../geo/buildings';
 import { TargetEstimator } from '../geo/estimator';
 import { angleDiff, bearingTo, destination, haversine, type LatLon } from '../geo/math';
 import type { TargetEstimate } from '../geo/raycast';
@@ -14,7 +14,7 @@ import {
 } from '../features/aircraft';
 import { createGallerySheet, getGallery, takeCapture, type CaptureLabel } from '../features/capture';
 import { computeHorizon, createHorizonOverlay, type HorizonProfile } from '../features/horizon';
-import { checkVisibility, createArLayer, createPoiService, poiPriority, type Poi } from '../features/ar';
+import { awayFromSelf, checkVisibility, createArLayer, createPoiService, isNearSelf, NEAR_SELF_M, poiPriority, type Poi } from '../features/ar';
 import { createHeightPanel, createSkyLayer, type UiPose } from '../features/sky';
 import {
   createNavArrow,
@@ -31,14 +31,16 @@ import { loadLocks, saveLocks, type LockedPin } from '../state/locks';
 import { loadSettings, saveSettings, type Settings } from '../state/settings';
 import { startCamera } from '../sensors/camera';
 import { GeoSensor, type Position } from '../sensors/geo';
-import { floorToHeight, HeightTracker, heightToFloor } from '../sensors/height';
+import { detectPlatform, floorToHeight, HeightTracker, heightToFloor } from '../sensors/height';
+import { activeFloorSpot, forgetFloor, rememberFloor, rememberedFloor, setActiveFloorSpot } from '../state/floors';
+import { showFloorPrompt, type FloorPrompt } from './floorPrompt';
 import { OrientationSensor, type OrientationState } from '../sensors/orientation';
 import { buildDebugPanel } from './debug';
 import { effectiveHfov } from './fov';
 import { el, formatDistance } from './dom';
 import { directionWord, Hud, shortDistance, type Answer, type PoiTarget, type UiTarget } from './hud';
 import { HorizonSheet, LocksSheet, SettingsSheet } from './sheets';
-import { createMoreSheet, type MoreTarget } from './more';
+import { createMoreSheet, type HeightState, type MoreTarget } from './more';
 import { I_CLOSE_DARK, I_DIRECTIONS, I_MAP, I_MORE, I_PINS, I_RECENTER, I_SAVE_PIN, I_SHUTTER, I_SPARKLE, svg } from './icons';
 import { trapDialog, type DialogHandle } from './a11y';
 import { buildStartScreen } from './start';
@@ -62,8 +64,17 @@ const GROUND_RECHECK_M = 20;
 const HORIZON_MOVE_M = 500;
 /** Map card grow / shrink animation (ms); matches the CSS transition. */
 const MAP_ANIM_MS = 560;
-/** A tapped place stays the target until it leaves the view by this much (deg beyond the edge). */
-const POI_LEAVE_DEG = 8;
+/** A tapped place stays the target until the aim is more than max(hfov/2, this) away from it (deg). */
+const POI_LEAVE_MIN_DEG = 10;
+/** Ask "What floor are you on?" this long after the first fix when GPS cannot tell (`?floorask=ms` overrides). */
+const FLOOR_ASK_MS = 20_000;
+/** A building with at least this many storeys makes "on the ground" from GPS suspicious. */
+const TALL_BUILDING_LEVELS = 4;
+/** A floor set at one spot stops applying once the (smoothed) position is this far away, plus its accuracy (m). */
+const FLOOR_SPOT_LEAVE_M = 300;
+/** Look up the building the user is in again after moving this far (m) / at most this often (ms). */
+const HOME_BUILDING_MOVE_M = 40;
+const HOME_BUILDING_MIN_MS = 30_000;
 const nf = new Intl.NumberFormat('en-US');
 const isIos = (): boolean => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
@@ -121,6 +132,19 @@ export function mountApp(root: HTMLElement): void {
   let groundAt: LatLon | null = null;
   let groundBusy = false;
   let sharedFly: LatLon | null = null;
+  /** Position low-passed against GPS jitter (for bearings to nearby places and "left this spot"). */
+  let smoothPos: LatLon | null = null;
+  /** The building footprint the user stands in (looked up once per spot); b null = none found. */
+  let homeBuilding: { at: LatLon; b: Building | null } | null = null;
+  let homeBusy = false;
+  let homeLast = 0;
+  let firstFixAt = 0;
+  let floorAsked = false;
+  let floorPrompt: FloorPrompt | null = null;
+  const query = new URLSearchParams(location.search);
+  const floorAskMs = Number(query.get('floorask') ?? NaN);
+  // e2e (`nocal=1`) skips first-run UI; `floorask=ms` turns the floor question back on with a short delay.
+  const floorAskDelay = Number.isFinite(floorAskMs) ? floorAskMs : query.get('nocal') === '1' ? Infinity : FLOOR_ASK_MS;
 
   function setPending(on: boolean): void {
     pendingLock = on;
@@ -183,7 +207,7 @@ export function mountApp(root: HTMLElement): void {
   skyline.setVisible(false);
   // Faint place tags; the answer's own place is not repeated, and tags keep clear of the answer label.
   const ar = createArLayer(cameraPane, {
-    filter: (p) => !hidden.has(p.id) && p.name !== hud.answer?.name,
+    filter: (p) => !hidden.has(p.id) && p.name !== hud.answer?.name && !isNearSelf(p, pos), // never tag where the user is
     obstacles: () => {
       const cx = camW / 2;
       const cy = camH / 2;
@@ -220,7 +244,7 @@ export function mountApp(root: HTMLElement): void {
 
   let identifyCtl: AbortController | null = null;
   const identifyCard = createIdentifyCard(document.body, {
-    getPois: () => pois,
+    getPois: () => awayFromSelf(pois, pos),
     onSetTarget: (p: CandidatePoi) => {
       const poi = pois.find((x) => x.name === p.name && x.lat === p.lat && x.lon === p.lon) ?? pois.find((x) => x.name === p.name);
       if (poi) selectPoi(poi);
@@ -249,7 +273,7 @@ export function mountApp(root: HTMLElement): void {
         target: t && t.method !== 'none'
           ? { lat: t.lat, lon: t.lon, distanceM: t.distance, ...(t.method !== 'manual' ? { elevationM: t.elevation } : {}), method: t.method }
           : null,
-        pois,
+        pois: awayFromSelf(pois, pos),
       });
       const result = await identifyTarget({
         proxyUrl: settings.aircraftProxy,
@@ -371,7 +395,7 @@ export function mountApp(root: HTMLElement): void {
   });
   const horizonSheet = new HorizonSheet({
     load: (onProgress) => ensureHorizon(onProgress),
-    getView: () => ({ heading: correctedPose(orientation.state)?.heading ?? orientation.state.heading ?? 0, pois }),
+    getView: () => ({ heading: correctedPose(orientation.state)?.heading ?? orientation.state.heading ?? 0, pois: awayFromSelf(pois, pos) }),
     onClose() {
       if (!settings.showSkyline) horizonJob?.ctl.abort();
     },
@@ -450,15 +474,11 @@ export function mountApp(root: HTMLElement): void {
     getHeight() {
       const h = effectiveEyeHeight();
       const auto = settings.eyeHeightMode !== 'manual';
-      return { floor: heightToFloor(h), heightM: h, auto, confident: !auto || heightTracker.estimate(groundElev).confidence === 'good' };
+      const state = heightStatus();
+      return { floor: heightToFloor(h), heightM: h, auto, confident: state === 'gps' || state === 'manual', state };
     },
     setFloor(f) {
-      if (f === 'auto') settings.eyeHeightMode = 'auto';
-      else {
-        settings.eyeHeightMode = 'manual';
-        settings.eyeHeight = floorToHeight(f);
-      }
-      applySettings();
+      setFloorHere(f);
       moreSheet.refresh();
     },
     getCompass() {
@@ -479,7 +499,7 @@ export function mountApp(root: HTMLElement): void {
     getPinCount: () => locks.length,
     onPins: () => locksSheet.show(),
     onSettings: () => settingsSheet.show(),
-    getTech: () => hud.tech(),
+    getTech: () => ({ ...hud.tech(), ...heightTech() }),
     onTriangulate: () => openTri(),
     onMeasure: () => toggleMeasure(),
     onGallery: () => void gallerySheet.open(),
@@ -507,6 +527,7 @@ export function mountApp(root: HTMLElement): void {
   let poiBusy = false;
   let poiNextTry = 0;
   function selectPoi(poi: Poi): void {
+    if (isNearSelf(poi, smoothPos ?? pos)) return; // where the user is: never the answer
     poiTarget = poi;
     setPending(false);
     dirty = true;
@@ -626,6 +647,10 @@ export function mountApp(root: HTMLElement): void {
       if (!airCtl) {
         airProxy = settings.aircraftProxy;
         airErrorShown = false;
+        if (!airProxy.trim()) {
+          airErrorShown = true; // the hint below replaces the generic network error
+          toast('Planes need a free helper link (2-minute setup). Paste it in Settings → Advanced → Helper address.', 'info', 9000, { label: 'Settings', onClick: () => settingsSheet.show() });
+        }
         airCtl = createAircraftController({
           getObserver: () => (pos ? { lat: pos.lat, lon: pos.lon, eyeElev: eyeElev() } : null),
           providers: airProxy ? [proxyProvider(airProxy), ...DEFAULT_PROVIDERS] : DEFAULT_PROVIDERS,
@@ -640,7 +665,7 @@ export function mountApp(root: HTMLElement): void {
           if (airErrorShown) return;
           airErrorShown = true;
           if (e instanceof TypeError || (e instanceof Error && /fetch|network|cors/i.test(e.message))) {
-            toast(`Aircraft data unavailable from browser (CORS).${airProxy ? '' : ' Aircraft needs a proxy: see proxy/README.md'}`, 'warn', 8000);
+            toast(airProxy ? "Couldn't reach your planes helper. Check the Helper address in Settings." : 'Planes need a free helper link. See Settings → Advanced → Helper address.', 'warn', 8000);
           } else toast(`Aircraft data unavailable: ${e instanceof Error ? e.message : String(e)}`, 'warn');
         });
       }
@@ -677,11 +702,13 @@ export function mountApp(root: HTMLElement): void {
     }
     if (settings.showSkyline) void ensureHorizon().catch(() => undefined);
     else if (horizonSheet.root.classList.contains('hidden')) horizonJob?.ctl.abort();
-    const poiChanged = settings.showPois !== prevShowPois || effectiveEyeHeight() !== prevEyeHeight;
+    const showChanged = settings.showPois !== prevShowPois;
+    const eyeChanged = effectiveEyeHeight() !== prevEyeHeight;
     prevShowPois = settings.showPois;
     prevEyeHeight = effectiveEyeHeight();
     if (!settings.showPois) ar.update(lastPose ?? ZERO_POSE, { hfovDeg: hfov, width: camW, height: camH }, []);
-    else if (poiChanged) void refreshPois(true);
+    else if (showChanged) void refreshPois(true);
+    else if (eyeChanged && pois.length > 0) void computeVisibility(); // same places, new eye height: just re-check what is visible
     applyAircraft();
     dirty = true;
   }
@@ -999,11 +1026,140 @@ export function mountApp(root: HTMLElement): void {
     dirty = true;
     if (settings.eyeHeightMode === 'manual') return;
     prevEyeHeight = effectiveEyeHeight();
-    if (settings.showPois) void refreshPois(true);
+    if (settings.showPois && pois.length > 0) void computeVisibility(); // same places, new eye height
     if (next !== null && next >= 6 && !heightToasted) {
       heightToasted = true;
-      toast(`Looks like you're up high (~floor ${heightToFloor(next)}). Distances adjusted.`, 'info', 7000, { label: 'Fix', onClick: () => settingsSheet.show() });
+      toast(`Looks like you're up high (~floor ${heightToFloor(next)}). Distances adjusted.`, 'info', 7000, { label: 'Fix', onClick: () => moreSheet.open() });
     }
+  }
+
+  const insideTallBuilding = (): (Building & { levels: number }) | null => {
+    const b = homeBuilding?.b;
+    return b && b.levels !== undefined && b.levels >= TALL_BUILDING_LEVELS ? (b as Building & { levels: number }) : null;
+  };
+
+  /** What the More sheet's floor row says: GPS (sure / best guess), set by the user, still detecting, or nothing usable. */
+  function heightStatus(): HeightState {
+    if (settings.eyeHeightMode === 'manual') return 'manual';
+    const est = heightTracker.estimate(groundElev);
+    if (est.source === 'gps' && est.confidence !== 'none') {
+      if (est.floor === 0 && insideTallBuilding()) return 'guess'; // "ground" inside a tower: doubtful
+      return est.confidence === 'good' ? 'gps' : 'guess';
+    }
+    return firstFixAt && Date.now() - firstFixAt >= Math.min(floorAskDelay, FLOOR_ASK_MS) ? 'none' : 'detecting';
+  }
+
+  /** Sets a manual floor (remembered for this spot) or goes back to automatic; takes effect immediately. */
+  function setFloorHere(f: number | 'auto'): void {
+    const here = smoothPos ?? pos;
+    if (f === 'auto') {
+      settings.eyeHeightMode = 'auto';
+      if (here) forgetFloor(here);
+      setActiveFloorSpot(null);
+    } else {
+      settings.eyeHeightMode = 'manual';
+      settings.eyeHeight = floorToHeight(f);
+      if (here) {
+        rememberFloor(here, f);
+        setActiveFloorSpot(here);
+      }
+    }
+    floorAsked = true; // the user has said: never ask this session
+    floorPrompt?.close();
+    floorPrompt = null;
+    applySettings(); // saves, estimator.invalidate(), POI visibility, dirty
+  }
+
+  /** Each fix: a floor set at another spot stops applying once clearly elsewhere; a floor remembered here is reused. */
+  function checkFloorSpot(p: Position): void {
+    const here = smoothPos ?? p;
+    if (p.accuracy > 100) return;
+    const active = activeFloorSpot();
+    if (active && settings.eyeHeightMode === 'manual' && haversine(here, active) > FLOOR_SPOT_LEAVE_M + p.accuracy) {
+      settings.eyeHeightMode = 'auto';
+      setActiveFloorSpot(null);
+      applySettings();
+      toast('You moved, so your floor is automatic again', 'info', 4000);
+    }
+    if (settings.eyeHeightMode === 'manual') return;
+    const spot = rememberedFloor(here);
+    if (!spot) return;
+    settings.eyeHeightMode = 'manual';
+    settings.eyeHeight = floorToHeight(spot.floor);
+    setActiveFloorSpot(spot);
+    floorAsked = true;
+    applySettings();
+    toast(spot.floor > 0 ? `Using floor ${spot.floor}, as you set here before` : 'Using ground level, as you set here before', 'info', 4000);
+  }
+
+  /** Looks up the building footprint the user stands in (one small Overpass query per spot). */
+  function updateHomeBuilding(p: Position): void {
+    if (homeBusy || settings.eyeHeightMode === 'manual' || p.accuracy > 150) return;
+    if (homeBuilding && haversine(homeBuilding.at, p) < HOME_BUILDING_MOVE_M) return;
+    if (Date.now() - homeLast < HOME_BUILDING_MIN_MS) return;
+    homeBusy = true;
+    homeLast = Date.now();
+    const at = { lat: p.lat, lon: p.lon };
+    fetchBuildingAt(at)
+      .then((b) => {
+        homeBuilding = { at, b };
+        // Cap the GPS estimate at the roof, but only with a real (tagged) height / storey count.
+        heightTracker.buildingHeightM = b && b.levels !== undefined ? b.height : undefined;
+        updateAutoHeight();
+        checkFloorPrompt();
+      })
+      .catch(() => undefined)
+      .finally(() => (homeBusy = false));
+  }
+
+  /** A modal (sheet, calibration, hint…) is on screen: closed sheets are display:none, .hidden or visibility:hidden. */
+  const modalOpen = (): boolean =>
+    [...document.querySelectorAll('[aria-modal="true"]')].some((e) => e.getClientRects().length > 0 && !e.closest('.hidden') && getComputedStyle(e).visibility !== 'hidden');
+
+  /**
+   * Asks once per session "What floor are you on?" when, some time after the first fix, GPS gives no usable
+   * height, or says "ground" while the user is inside a building of 4+ storeys.
+   */
+  function checkFloorPrompt(): void {
+    if (floorAsked || !pos || !firstFixAt || settings.eyeHeightMode === 'manual' || Date.now() - firstFixAt < floorAskDelay) return;
+    const est = heightTracker.estimate(groundElev);
+    const tall = insideTallBuilding();
+    const usable = est.source === 'gps' && est.confidence !== 'none';
+    if (usable && !(est.floor === 0 && tall)) return;
+    if (document.hidden || moreSheet.isOpen() || modalOpen()) return; // try again on the next check
+    floorAsked = true;
+    floorPrompt = showFloorPrompt(document.body, {
+      initial: tall ? Math.round(tall.levels / 2) : 0,
+      hint: tall ? `This building has about ${tall.levels} floors. GPS can't tell which one you're on.` : undefined,
+      onDone(f) {
+        floorPrompt = null;
+        setFloorHere(f);
+        toast(f > 0 ? `Floor ${f} saved for this place` : 'Ground level saved for this place', 'ok');
+      },
+      onDismiss() {
+        floorPrompt = null;
+      },
+    });
+  }
+
+  const platform = detectPlatform();
+  /** Height readouts for "Technical details" (so a screenshot says why the floor is what it is). */
+  function heightTech(): Record<string, string> {
+    const d = heightTracker.diag();
+    const est = heightTracker.estimate(groundElev);
+    const b = homeBuilding?.b;
+    const out: Record<string, string> = {
+      'GPS altitude': d.altitude === null ? 'none from device' : `${d.altitude.toFixed(1)} m (${platform === 'ios' ? 'sea level' : 'ellipsoid'})`,
+      'Vertical accuracy': d.accuracy === null ? '—' : `±${Math.round(d.accuracy)} m`,
+      'Ground elevation': groundElev === null ? '—' : `${Math.round(groundElev)} m`,
+      'Height samples': `${est.used ?? 0} used · ${d.kept} kept · ${d.received} received`,
+      'GPS height above ground': est.rawM === undefined ? '—' : `${est.rawM.toFixed(1)} m ±${Math.round(est.accM ?? 0)} m${est.datum === 'ellipsoid' ? ' (geoid-corrected)' : ''}`,
+      'Height source': settings.eyeHeightMode === 'manual' ? 'floor you set' : est.source === 'gps' && est.confidence !== 'none' ? `GPS (${est.confidence === 'good' ? 'sure' : 'best guess'})` : 'none yet',
+      'Eye height used': `${effectiveEyeHeight().toFixed(1)} m (floor ${heightToFloor(effectiveEyeHeight())})`,
+      'Building here': !homeBuilding ? '—' : b ? `${b.name ?? 'unnamed'} · ${b.levels !== undefined ? `${b.levels} floors` : 'floors unknown'}` : 'none found',
+    };
+    if (d.undulation !== null) out['Geoid N'] = `${d.undulation.toFixed(1)} m`;
+    return out;
   }
 
   function updateGround(p: Position): void {
@@ -1195,12 +1351,16 @@ export function mountApp(root: HTMLElement): void {
 
     geo.onPosition((p) => {
       pos = p;
+      smoothPos = !smoothPos || haversine(smoothPos, p) > 2000 ? { lat: p.lat, lon: p.lon } : { lat: smoothPos.lat + 0.25 * (p.lat - smoothPos.lat), lon: smoothPos.lon + 0.25 * (p.lon - smoothPos.lon) };
+      firstFixAt ||= Date.now();
       debugUi.setPos(p.lat, p.lon);
       if (!declAt || haversine(declAt, p) > 5000) {
         declAt = { lat: p.lat, lon: p.lon };
         orientation.setLocation(p.lat, p.lon);
       }
       heightTracker.add(p.lat, p.lon, p.altitude, p.altitudeAccuracy ?? null);
+      checkFloorSpot(p);
+      updateHomeBuilding(p);
       updateAutoHeight();
       updateGround(p);
       void refreshPois();
@@ -1225,6 +1385,7 @@ export function mountApp(root: HTMLElement): void {
     });
     orientation.subscribe(() => (dirty = true));
     setInterval(() => void refreshPois(), 20_000);
+    setInterval(checkFloorPrompt, 2000);
 
     const ro = new ResizeObserver((entries) => {
       const r = entries[0].contentRect;
@@ -1294,10 +1455,15 @@ export function mountApp(root: HTMLElement): void {
           useBuildings: settings.buildings,
         });
       }
-      // A tapped place stays the answer until it leaves the view.
-      if (poiTarget && pos && cp && Math.abs(angleDiff(bearingTo(pos, poiTarget), cp.heading)) > hfov / 2 + POI_LEAVE_DEG) poiTarget = null;
+      // A tapped place stays the answer until the aim leaves it (bearing from the smoothed position, so GPS jitter
+      // near a close place does not drop it), or until the user is at it.
+      if (poiTarget && pos && cp) {
+        const from = smoothPos ?? pos;
+        if (haversine(from, poiTarget) < NEAR_SELF_M || Math.abs(angleDiff(bearingTo(from, poiTarget), cp.heading)) > Math.max(hfov / 2, POI_LEAVE_MIN_DEG)) poiTarget = null;
+      }
       t = currentTarget();
       hud.pois = pois;
+      hud.observer = pos;
       hud.update(cp ? { ...o, pitch: cp.pitch } : o, t, pos !== null);
       if (map && o.heading !== null) map.setHeading(o.heading);
     }

@@ -1,3 +1,4 @@
+import { haversine } from '../../geo/math';
 export type PoiKind = 'peak' | 'volcano' | 'saddle' | 'tower' | 'landmark' | 'building' | 'place';
 
 export interface Poi {
@@ -12,6 +13,22 @@ export interface Poi {
   heightAboveGround?: number;
   /** OSM tag subtype, e.g. "village". */
   subtype?: string;
+}
+
+/**
+ * Places closer than this to the observer are where the user *is* (their own building, campus, square):
+ * never shown as AR tags, never tappable, never offered as an identify candidate and never used to name a target.
+ */
+export const NEAR_SELF_M = 150;
+
+/** True when the place is within NEAR_SELF_M of the observer (false while the observer is unknown). */
+export function isNearSelf(p: { lat: number; lon: number }, obs: { lat: number; lon: number } | null | undefined, minM = NEAR_SELF_M): boolean {
+  return !!obs && haversine(obs, p) < minM;
+}
+
+/** The places that are not where the user stands (see NEAR_SELF_M). */
+export function awayFromSelf<T extends { lat: number; lon: number }>(pois: readonly T[], obs: { lat: number; lon: number } | null | undefined): T[] {
+  return obs ? pois.filter((p) => !isNearSelf(p, obs)) : [...pois];
 }
 
 export const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';

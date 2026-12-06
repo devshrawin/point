@@ -15,6 +15,8 @@ export interface Building {
   ring: LatLon[];
   height: number;
   name?: string;
+  /** Storeys from OSM (`building:levels`, else estimated from a tagged `height`); undefined when untagged. */
+  levels?: number;
 }
 
 export interface OverpassMember {
@@ -73,15 +75,26 @@ export function buildingHeight(tags: Record<string, string> = {}): number {
   return 10;
 }
 
+/** Storeys: `building:levels` (+ roof levels ignored), else a tagged height / 3.2 m; undefined when neither is tagged. */
+export function buildingLevels(tags: Record<string, string> = {}): number | undefined {
+  const levels = parseFloat(tags['building:levels'] ?? '');
+  if (Number.isFinite(levels) && levels > 0) return Math.round(levels);
+  const h = parseFloat(tags['height'] ?? '');
+  if (Number.isFinite(h) && h > 0) return Math.max(1, Math.round(h / 3.2));
+  return undefined;
+}
+
 const validRing = (g: { lat: number; lon: number }[] | undefined): g is { lat: number; lon: number }[] =>
   !!g && g.length >= 3 && g.every((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon));
 
 export function parseBuildings(resp: OverpassResponse): Building[] {
   const out: Building[] = [];
   for (const el of resp.elements ?? []) {
+    const levels = buildingLevels(el.tags);
     const common = {
       height: buildingHeight(el.tags),
       name: el.tags?.['name'] ?? el.tags?.['addr:housename'],
+      ...(levels !== undefined ? { levels } : {}),
     };
     if (el.type === 'way') {
       if (!validRing(el.geometry)) continue;
@@ -246,7 +259,7 @@ export interface BuildingHit {
   heightAboveGround: number;
 }
 
-type XY = { x: number; y: number };
+export type XY = { x: number; y: number };
 
 /** Local east/north metres relative to origin (fine for a few km). */
 function toLocal(origin: LatLon, p: LatLon): XY {
@@ -254,7 +267,8 @@ function toLocal(origin: LatLon, p: LatLon): XY {
   return { x: toRad(p.lon - origin.lon) * EARTH_RADIUS * k, y: toRad(p.lat - origin.lat) * EARTH_RADIUS };
 }
 
-function pointInRing(pt: XY, ring: XY[]): boolean {
+/** Even-odd point-in-polygon test (planar x/y). */
+export function pointInRing(pt: XY, ring: readonly XY[]): boolean {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const a = ring[i];
@@ -323,4 +337,22 @@ export function firstBuildingHit(
     }
   }
   return best;
+}
+
+/** The footprint that contains p (the tallest when several overlap, e.g. building parts), or null. */
+export function buildingAt(buildings: readonly Building[], p: LatLon): Building | null {
+  let best: Building | null = null;
+  for (const b of buildings) {
+    if (!pointInRing({ x: 0, y: 0 }, b.ring.map((q) => toLocal(p, q)))) continue;
+    if (!best || b.height > best.height) best = b;
+  }
+  return best;
+}
+
+/** One small Overpass query for the footprints around p (≈ 40 m), then the one containing p. */
+export async function fetchBuildingAt(p: LatLon, fetcher: OverpassFetcher = fetchOverpass): Promise<Building | null> {
+  const at = `(around:40,${p.lat.toFixed(6)},${p.lon.toFixed(6)})`;
+  const resp = await fetcher(`[out:json][timeout:10];(way["building"]${at};relation["building"]${at};);out geom;`);
+  if (resp.remark) throw new OverpassError(`Overpass: ${resp.remark}`);
+  return buildingAt(parseBuildings(resp), p);
 }

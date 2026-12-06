@@ -23,6 +23,8 @@
 .pt-sheet.pt-more .pt-more-auto::after { content: ''; position: absolute; inset: -14px -10px; } /* 44px hit area */
 .pt-sheet.pt-more [data-tap='set'] { cursor: pointer; }
 .pt-sheet.pt-more [data-tap='set'] .pt-s { color: var(--pt-blue); }
+.pt-sheet.pt-more [data-state='none'] .pt-t { color: #ffd60a; }
+.pt-sheet.pt-more .pt-stepper.pt-attn { box-shadow: 0 0 0 2px var(--pt-blue); transition: box-shadow 0.2s; }
 
 /* saved pins / settings tiles */
 .pt-sheet.pt-more .pt-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 20px; }

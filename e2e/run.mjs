@@ -154,6 +154,8 @@ const OVERPASS_MOCK = {
     peak(1, 'Testhorn', 0, 5000, 2500),
     peak(2, 'Ostspitze', 90, 8000, 2800),
     peak(3, 'Suedkamm', 180, 12000, null),
+    // The user's own spot (60 m away, straight ahead): never a tag, never the answer.
+    { type: 'node', id: 4, ...offsetPoint(0, 60), tags: { man_made: 'tower', name: 'Home Tower' } },
   ],
 };
 const PLANE = offsetPoint(20, 15000);
@@ -190,7 +192,7 @@ const labelShown = (page) => page.evaluate(() => !document.querySelector('[data-
 // "3.0 km away" or, when the estimate is rough, "about 3 km away".
 const KM3 = /^(about )?3(\.\d)? km away$/;
 
-async function openApp(browser, base, scenario, { shot = false, hash = '', settings = null, startShot = null } = {}) {
+async function openApp(browser, base, scenario, { shot = false, hash = '', settings = null, startShot = null, query = '' } = {}) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 1,
@@ -210,7 +212,7 @@ async function openApp(browser, base, scenario, { shot = false, hash = '', setti
   const errors = [];
   page.on('pageerror', (e) => { errors.push(e.message); if (process.env.E2E_VERBOSE) console.log('PAGEERROR', e.message); });
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-  await page.goto(`${base}?debug=1${scenario === 'calib' ? '' : '&nocal=1'}${hash}`);
+  await page.goto(`${base}?debug=1${scenario === 'calib' ? '' : '&nocal=1'}${query}${hash}`);
   await page.locator('[data-testid="start-screen"]').waitFor();
   if (startShot) await page.screenshot({ path: startShot });
   await page.locator('[data-testid="start-button"]').click();
@@ -409,6 +411,7 @@ try {
     const pb = await pill.boundingBox();
     assert.ok(pb.x >= pane.x && pb.x + pb.width <= pane.x + pane.width && pb.y >= pane.y && pb.y + pb.height <= pane.y + pane.height, 'POI label inside camera pane');
     assert.match(await pill.innerText(), /5\.6 km/, 'POI slant distance on label');
+    assert.equal(await page.locator('.pt-ar-pill', { hasText: 'Home Tower' }).count(), 0, 'the place the user is at is not tagged');
 
     // Sky layer: canvas present, sized to the pane; toggle hides/shows it.
     const canvas = page.locator('.pt-sky-canvas');
@@ -604,6 +607,53 @@ try {
     assert.equal(await page.locator('[data-testid="hint"]').count(), 0, 'hint not shown again');
     await context.close();
     console.log('ok  start screen + hint scenario');
+  }
+  // Scenario 5b: GPS gives no altitude (as indoors): one "What floor are you on?" card; the answer sticks per spot.
+  {
+    const { context, page, errors } = await openApp(browser, base, 'flat', { query: '&floorask=600' });
+    const card = page.locator('[data-testid="floor-prompt"]');
+    await card.waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(await card.getAttribute('role'), 'dialog');
+    assert.match(await card.innerText(), /What floor are you on\?/);
+    assert.equal(await tc(page, 'floor-prompt-value'), 'Ground', 'starts at ground without building data');
+    // More sheet tells the truth meanwhile.
+    for (let i = 0; i < 3; i++) await page.locator('[data-testid="floor-prompt-up"]').click();
+    assert.equal(await tc(page, 'floor-prompt-value'), 'Floor 3');
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${SHOT_DIR}/e2e-floor-prompt.png` });
+    await page.locator('[data-testid="floor-prompt-done"]').click();
+    await card.waitFor({ state: 'detached', timeout: 3000 });
+    await page.locator('.toast', { hasText: 'Floor 3 saved for this place' }).waitFor();
+    await page.locator('[data-testid="more-button"]').click();
+    assert.equal(await tc(page, 'more-height'), 'On floor 3 · 11 m up');
+    assert.match(await page.locator('[data-testid="more-height"]').evaluate((e) => e.nextElementSibling.textContent), /^Floor you set/);
+    assert.equal(await tc(page, 'more-floor'), '3');
+    await page.locator('[data-testid="more-tech-toggle"]').click();
+    const tech = await tc(page, 'more-tech');
+    assert.match(tech, /GPS altitudenone from device/, 'tech: GPS altitude');
+    assert.match(tech, /Height sourcefloor you set/, 'tech: height source');
+    // Stepper takes effect immediately.
+    await page.locator('[data-testid="more-floor-up"]').click();
+    assert.equal(await tc(page, 'more-floor'), '4');
+    const spots = await page.evaluate(() => JSON.parse(localStorage.getItem('point.floors.v1')));
+    assert.equal(spots.length, 1);
+    assert.equal(spots[0].floor, 4, 'floor remembered for this spot');
+    await page.locator('[data-testid="more-close"]').click();
+    // Back at the same spot with automatic floors: reused without asking.
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('point.settings.v1'));
+      localStorage.setItem('point.settings.v1', JSON.stringify({ ...s, eyeHeightMode: 'auto' }));
+      localStorage.removeItem('point.floors.active.v1');
+    });
+    await page.reload();
+    await page.locator('[data-testid="start-button"]').click();
+    await page.locator('.toast', { hasText: 'Using floor 4, as you set here before' }).waitFor({ timeout: 10000 });
+    await page.waitForTimeout(1500);
+    assert.equal(await card.count(), 0, 'not asked again at a remembered spot');
+    const real = errors.filter((e) => !/Failed to load resource/i.test(e));
+    assert.deepEqual(real, [], `no page errors: ${real}`);
+    await context.close();
+    console.log('ok  floor prompt scenario');
   }
   // Scenario 6: capture gallery, horizon sheet and skyline overlay (ridge 3 km east).
   {

@@ -20,6 +20,20 @@ export interface MoreTarget {
   rough: boolean;
 }
 
+/**
+ * Where the floor comes from: 'gps' (sure), 'guess' (low-confidence GPS), 'manual' (set by the user),
+ * 'detecting' (auto, still collecting GPS heights), 'none' (auto, but GPS gave nothing usable).
+ * When omitted it is derived from auto/confident.
+ */
+export type HeightState = 'gps' | 'guess' | 'manual' | 'detecting' | 'none';
+export interface HeightInfo {
+  floor: number;
+  heightM: number;
+  auto: boolean;
+  confident: boolean;
+  state?: HeightState;
+}
+
 export interface MoreSheetDeps {
   host: HTMLElement;
   getTarget(): MoreTarget | null;
@@ -27,7 +41,7 @@ export interface MoreSheetDeps {
   onSavePin(): void;
   onPhoto(): void;
   onIdentify(): void;
-  getHeight(): { floor: number; heightM: number; auto: boolean; confident: boolean };
+  getHeight(): HeightInfo;
   setFloor(floor: number | 'auto'): void;
   getCompass(): { status: 'good' | 'ok' | 'poor' | 'none'; accuracyDeg: number | null };
   onFixCompass(): void;
@@ -90,10 +104,23 @@ const COMPASS_WORDS: Record<'good' | 'ok' | 'poor' | 'none', [string, string]> =
   none: ['No compass reading yet', 'Hold your phone up and look around'],
 };
 
-export function heightWords(h: { floor: number; heightM: number; auto: boolean; confident: boolean }): [string, string] {
-  const title = h.floor > 0 ? `On floor ${h.floor} · ${nf.format(Math.round(h.heightM))} m up` : 'On the ground';
-  const sub = !h.auto ? 'Used to correct distances' : h.confident ? 'Auto from GPS' : 'Best guess — tap to set';
-  return [title, sub];
+export const heightState = (h: HeightInfo): HeightState => h.state ?? (!h.auto ? 'manual' : h.confident ? 'gps' : 'guess');
+
+/** Title + subtitle for the floor row, in plain words ("On floor 13 · 40 m up" / "From GPS"). */
+export function heightWords(h: HeightInfo): [string, string] {
+  const where = h.floor > 0 ? `On floor ${h.floor} · ${nf.format(Math.round(h.heightM))} m up` : 'On the ground';
+  switch (heightState(h)) {
+    case 'manual':
+      return [where, 'Floor you set'];
+    case 'gps':
+      return [where, 'From GPS'];
+    case 'guess':
+      return [where, 'Best guess — tap to set'];
+    case 'detecting':
+      return ['Detecting your floor…', 'Using GPS height · or set it with − +'];
+    case 'none':
+      return ["Couldn't detect floor — set it", 'GPS gives no height here · use − +'];
+  }
 }
 
 let seq = 0;
@@ -153,12 +180,22 @@ export function createMoreSheet(deps: MoreSheetDeps): MoreSheet {
   minus.addEventListener('click', () => deps.setFloor(Math.max(0, deps.getHeight().floor - 1)));
   plus.addEventListener('click', () => deps.setFloor(Math.min(MAX_FLOOR, deps.getHeight().floor + 1)));
   // "Best guess — tap to set": tapping the text keeps the guessed floor as a manual setting.
+  // "Couldn't detect floor — set it": tapping points at the stepper.
+  let attnTimer: ReturnType<typeof setTimeout> | undefined;
   hText.addEventListener('click', (e) => {
     const h = deps.getHeight();
-    if (e.target === hAuto || !h.auto || h.confident) return;
-    deps.setFloor(h.floor);
+    const st = heightState(h);
+    if (e.target === hAuto) return;
+    if (st === 'guess') deps.setFloor(h.floor);
+    else if (st === 'none' || st === 'detecting') {
+      stepper.classList.add('pt-attn');
+      plus.focus();
+      clearTimeout(attnTimer);
+      attnTimer = setTimeout(() => stepper.classList.remove('pt-attn'), 1200);
+    }
   });
-  const heightRowEl = el('div', { class: 'pt-row' }, iconBox('floors', '#5e5ce6'), hText, el('div', { class: 'pt-stepper', role: 'group', 'aria-label': 'Floor' }, minus, floorOut, plus));
+  const stepper = el('div', { class: 'pt-stepper', role: 'group', 'aria-label': 'Floor' }, minus, floorOut, plus);
+  const heightRowEl = el('div', { class: 'pt-row' }, iconBox('floors', '#5e5ce6'), hText, stepper);
 
   const cDot = el('span', { class: 'pt-dot', 'aria-hidden': 'true' });
   const cTitle = el('span', { 'data-testid': 'more-compass' });
@@ -261,7 +298,9 @@ export function createMoreSheet(deps: MoreSheetDeps): MoreSheet {
     setText(floorOut, String(h.floor));
     setDisabled(minus, h.floor <= 0);
     setDisabled(plus, h.floor >= MAX_FLOOR);
-    setAttr(hText, 'data-tap', h.auto && !h.confident ? 'set' : null);
+    const st = heightState(h);
+    setAttr(hText, 'data-tap', st === 'guess' || st === 'none' || st === 'detecting' ? 'set' : null);
+    setAttr(heightRowEl, 'data-state', st);
 
     const c = deps.getCompass();
     const [ct, cs] = COMPASS_WORDS[c.status];

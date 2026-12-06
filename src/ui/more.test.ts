@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMoreSheet, moreDistance, targetSubtitle, type MoreSheetDeps, type MoreTarget } from './more';
+import { createMoreSheet, moreDistance, targetSubtitle, type HeightInfo, type MoreSheetDeps, type MoreTarget } from './more';
 import { DEFAULT_SETTINGS, type Settings } from '../state/settings';
 
 const PILATUS: MoreTarget = { name: 'Pilatus', kind: 'Mountain', distanceM: 12_400, heightM: 2128, bearingDeg: 225, rough: false };
@@ -10,7 +10,7 @@ function setup(over: Partial<MoreSheetDeps> = {}) {
   document.body.append(host);
   const s: Settings = { ...DEFAULT_SETTINGS, showSky: true, showSkyline: false, showPois: true, showAircraft: false };
   let target: MoreTarget | null = PILATUS;
-  let height = { floor: 13, heightM: 40, auto: false, confident: true };
+  let height: HeightInfo = { floor: 13, heightM: 40, auto: false, confident: true };
   let compass: ReturnType<MoreSheetDeps['getCompass']> = { status: 'good', accuracyDeg: 5 };
   const deps = {
     host,
@@ -179,13 +179,29 @@ describe('createMoreSheet', () => {
     const { q, sheet, setHeight, deps } = setup();
     setHeight({ floor: 5, heightM: 16.5, auto: true, confident: true });
     sheet.open();
-    expect(q('more-height').nextElementSibling?.firstElementChild?.textContent).toBe('Auto from GPS');
+    expect(q('more-height').nextElementSibling?.firstElementChild?.textContent).toBe('From GPS');
     setHeight({ floor: 5, heightM: 16.5, auto: true, confident: false });
     sheet.refresh();
     const sub = q('more-height').nextElementSibling as HTMLElement;
     expect(sub.textContent).toMatch(/^Best guess — tap to set/);
     sub.click();
     expect(deps.setFloor).toHaveBeenLastCalledWith(5);
+  });
+
+  it('says where the floor comes from, in words', () => {
+    const { q, sheet, setHeight, deps } = setup();
+    sheet.open();
+    expect(q('more-height').nextElementSibling?.firstElementChild?.textContent).toBe('Floor you set');
+    setHeight({ floor: 0, heightM: 1.6, auto: true, confident: false, state: 'none' });
+    sheet.refresh();
+    expect(q('more-height').textContent).toBe("Couldn't detect floor — set it");
+    const sub = q('more-height').nextElementSibling as HTMLElement;
+    sub.click(); // points at the stepper instead of saving "ground"
+    expect(deps.setFloor).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(q('more-floor-up'));
+    setHeight({ floor: 0, heightM: 1.6, auto: true, confident: false, state: 'detecting' });
+    sheet.refresh();
+    expect(q('more-height').textContent).toBe('Detecting your floor…');
   });
 
   it('Fix closes the sheet and calls onFixCompass', () => {

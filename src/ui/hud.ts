@@ -1,6 +1,7 @@
 import type { OrientationState } from '../sensors/orientation';
 import type { TargetEstimate } from '../geo/raycast';
-import type { Poi, PoiKind } from '../features/ar';
+import { NEAR_SELF_M, type Poi, type PoiKind } from '../features/ar';
+import { angleDiff, bearingTo, haversine, toDeg, type LatLon } from '../geo/math';
 import { el, formatDistance, signed } from './dom';
 import { I_CHEVRON, I_CLOSE_LIGHT, I_FACING, I_RETICLE, K_BUILDING, K_GROUND, K_MANUAL, K_MOUNTAIN, K_PLACE, svg } from './icons';
 
@@ -80,22 +81,36 @@ export function confidenceWords(t: UiTarget, accuracyDeg: number): string {
   return (u.farDist - u.nearDist) / Math.max(1, t.distance) <= 0.25 ? 'Pretty sure' : 'Rough guess';
 }
 
-/** Nearest known place to the target, if one is close enough to be what the user is looking at. */
-export function nearestPoi(pois: readonly Poi[], lat: number, lon: number, distance: number): Poi | null {
-  const k = Math.cos((lat * Math.PI) / 180);
-  const limit = Math.max(400, distance * 0.1);
+/** Lateral slack (m) around a place when judging whether the aim passes over it. */
+const POI_AIM_SLACK_M = 80;
+const POI_AIM_MIN_DEG = 1.5;
+
+/**
+ * The known place the user is aiming at, judged from where they stand (not from where the ray landed):
+ *  - at least NEAR_SELF_M away (the user's own building / campus is never the answer);
+ *  - on the aim: |bearing(obs→place) − bearing(obs→target)| ≤ max(1.5°, atan(80 m / placeDist));
+ *  - consistent in range: not hidden behind a much nearer hit (≤ 1.25 × hit + 150 m) and not far in front of it
+ *    (≥ 0.6 × hit − 150 m).
+ * Among candidates, the smallest angular error wins.
+ */
+export function poiOnAim(pois: readonly Poi[], obs: LatLon | null, target: { lat: number; lon: number; distance: number }): Poi | null {
+  if (!obs) return null;
+  const tb = bearingTo(obs, target);
+  const td = target.distance;
   let best: Poi | null = null;
-  let bestD = limit;
+  let bestErr = Infinity;
   for (const p of pois) {
-    const d = Math.hypot((p.lat - lat) * 111195, (p.lon - lon) * 111195 * k);
-    if (d < bestD) {
-      bestD = d;
-      best = p;
-    }
+    const d = haversine(obs, p);
+    if (d < NEAR_SELF_M || d > td * 1.25 + 150 || d < td * 0.6 - 150) continue;
+    const err = Math.abs(angleDiff(bearingTo(obs, p), tb));
+    if (err > Math.max(POI_AIM_MIN_DEG, toDeg(Math.atan(POI_AIM_SLACK_M / d))) || err >= bestErr) continue;
+    best = p;
+    bestErr = err;
   }
   return best;
 }
-export const nearestPoiName = (pois: readonly Poi[], lat: number, lon: number, distance: number): string | null => nearestPoi(pois, lat, lon, distance)?.name ?? null;
+export const poiOnAimName = (pois: readonly Poi[], obs: LatLon | null, target: { lat: number; lon: number; distance: number }): string | null =>
+  poiOnAim(pois, obs, target)?.name ?? null;
 
 const KIND: Record<PoiKind, [string, string, boolean]> = {
   peak: ['Mountain', K_MOUNTAIN, true],
@@ -188,6 +203,8 @@ export class Hud {
   onAnswer: (a: Answer | null) => void = () => undefined;
   /** Nearby places (for naming what you are pointing at). */
   pois: readonly Poi[] = [];
+  /** Where the user stands: places are named geometrically from here (see poiOnAim). */
+  observer: LatLon | null = null;
   fov = 53;
 
   private shown: View | null = null;
@@ -432,7 +449,7 @@ export class Hud {
     } else if (t.method === 'manual') {
       [name, kind, icon] = ['Your distance', 'Distance you set', K_MANUAL];
     } else {
-      const near = nearestPoi(this.pois, t.lat, t.lon, t.distance);
+      const near = poiOnAim(this.pois, this.observer, t);
       if (near) {
         [kind, icon, tall] = KIND[near.kind];
         name = near.name;
