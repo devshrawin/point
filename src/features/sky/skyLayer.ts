@@ -1,7 +1,7 @@
 /** Canvas overlay: sun & moon markers, today's sun arc with hour ticks. */
 import type { CameraPose } from '../../sensors/pose';
 import { angleDiff, type LatLon } from '../../geo/math';
-import { moonIllumination, moonPosition, solarDayStartMs, sunPosition } from './astro';
+import { moonIllumination, moonPosition, solarDayStartMs, sunPosition, sunTimes } from './astro';
 import { sunPath, type PathPoint } from './path';
 import { makeProjector, type ProjCamera } from './project';
 import { ensureStyle } from './styles';
@@ -30,6 +30,8 @@ interface DayCache {
   key: string;
   path: PathPoint[];
   ticks: Tick[];
+  sunrise: Date | null;
+  sunset: Date | null;
 }
 
 function buildDay(date: Date, lat: number, lon: number): DayCache {
@@ -44,7 +46,22 @@ function buildDay(date: Date, lat: number, lon: number): DayCache {
     const p = sunPosition(d, lat, lon);
     if (p.altitude > -1) ticks.push({ hour: d.getHours(), az: p.azimuth, alt: p.altitude });
   }
-  return { key: '', path, ticks };
+  const times = sunTimes(date, lat, lon);
+  return { key: '', path, ticks, sunrise: times.sunrise, sunset: times.sunset };
+}
+
+/** Text with the soft dark halo the AR tags use (readable on bright sky, no box). */
+function shadowText(c: CanvasRenderingContext2D, text: string, x: number, y: number, color: string): void {
+  c.save();
+  c.fillStyle = color;
+  c.shadowColor = 'rgba(0,0,0,0.55)';
+  c.shadowBlur = 5;
+  c.shadowOffsetY = 1;
+  c.fillText(text, x, y);
+  c.shadowBlur = 2;
+  c.shadowOffsetY = 0;
+  c.fillText(text, x, y);
+  c.restore();
 }
 
 export function createSkyLayer(container: HTMLElement): SkyLayer {
@@ -137,9 +154,10 @@ export function createSkyLayer(container: HTMLElement): SkyLayer {
 
       // Sun arc: split into runs of consecutive in-front points above the horizon.
       ctx.save();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(255,200,40,0.8)';
-      ctx.setLineDash([6, 5]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(255,236,170,0.55)';
+      ctx.setLineDash([2, 6]);
+      ctx.lineCap = 'round';
       let pen = false;
       ctx.beginPath();
       for (const pt of cache.path) {
@@ -156,22 +174,17 @@ export function createSkyLayer(container: HTMLElement): SkyLayer {
       ctx.restore();
 
       // Hour ticks.
-      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.font = '500 10px -apple-system, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (const t of cache.ticks) {
         const s = proj(t.az, t.alt);
         if (!s.onScreen) continue;
-        ctx.fillStyle = 'rgba(255,200,40,0.95)';
+        ctx.fillStyle = 'rgba(255,240,200,0.7)';
         ctx.beginPath();
-        ctx.arc(s.x, s.y, 3, 0, Math.PI * 2);
+        ctx.arc(s.x, s.y, 2, 0, Math.PI * 2);
         ctx.fill();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-        const label = String(t.hour).padStart(2, '0');
-        ctx.strokeText(label, s.x, s.y - 12);
-        ctx.fillStyle = '#fff';
-        ctx.fillText(label, s.x, s.y - 12);
+        shadowText(ctx, String(t.hour).padStart(2, '0'), s.x, s.y - 10, 'rgba(255,255,255,0.7)');
       }
 
       // Sun marker.
@@ -184,21 +197,29 @@ export function createSkyLayer(container: HTMLElement): SkyLayer {
       if (ss.onScreen) {
         ctx.save();
         ctx.globalAlpha = sunDim ? 0.45 : 1;
-        const g = ctx.createRadialGradient(ss.x, ss.y, 2, ss.x, ss.y, 26);
-        g.addColorStop(0, 'rgba(255,230,90,0.9)');
-        g.addColorStop(1, 'rgba(255,200,40,0)');
+        const g = ctx.createRadialGradient(ss.x, ss.y, 4, ss.x, ss.y, 34);
+        g.addColorStop(0, 'rgba(255,251,233,0.85)');
+        g.addColorStop(0.35, 'rgba(255,241,204,0.35)');
+        g.addColorStop(1, 'rgba(255,233,196,0)');
         ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.arc(ss.x, ss.y, 26, 0, Math.PI * 2);
+        ctx.arc(ss.x, ss.y, 34, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#ffd23c';
-        ctx.strokeStyle = '#fff';
-        ctx.lineWidth = 2;
+        ctx.fillStyle = '#fff';
         ctx.beginPath();
-        ctx.arc(ss.x, ss.y, 8, 0, Math.PI * 2);
+        ctx.arc(ss.x, ss.y, 9, 0, Math.PI * 2);
         ctx.fill();
-        ctx.stroke();
         ctx.restore();
+        // Faint tag under the sun, same style as the place tags: "☀︎ Sets 16:52".
+        const next = sun.altitude > -0.8 ? cache.sunset : cache.sunrise;
+        if (next && next.getTime() > date.getTime()) {
+          const hm = `${String(next.getHours()).padStart(2, '0')}:${String(next.getMinutes()).padStart(2, '0')}`;
+          ctx.font = '600 12px -apple-system, system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          shadowText(ctx, `☀︎ ${sun.altitude > -0.8 ? 'Sets' : 'Rises'} ${hm}`, ss.x, ss.y + 22, 'rgba(255,255,255,0.88)');
+          ctx.textBaseline = 'middle';
+        }
       } else {
         edgeArrow(ctx, camera, pose, sun.azimuth, sun.altitude, 'rgba(255,210,60,0.9)');
       }

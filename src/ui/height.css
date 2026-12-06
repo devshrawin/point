@@ -1,3 +1,4 @@
 .toast .toast-action { pointer-events: auto; margin-left: 10px; padding: 3px 10px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.14); color: inherit; font: inherit; font-size: 13px; }
-.height-row .height-stepper { display: flex; align-items: center; gap: 8px; }
-.height-row .height-stepper output { min-width: 3.5em; text-align: center; }
+/* Height group in Settings (grouped-list look comes from sheet.css). */
+.pt-sheet .height-row .pt-height-step { min-height: 56px; }
+.pt-sheet .height-row .pt-stepper output { min-width: 32px; }

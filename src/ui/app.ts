@@ -12,7 +12,7 @@ import {
   type AircraftController,
   type AircraftMapLayer,
 } from '../features/aircraft';
-import { createCaptureButton, createGallerySheet, getGallery, takeCapture, type CaptureLabel } from '../features/capture';
+import { createGallerySheet, getGallery, takeCapture, type CaptureLabel } from '../features/capture';
 import { computeHorizon, createHorizonOverlay, type HorizonProfile } from '../features/horizon';
 import { checkVisibility, createArLayer, createPoiService, poiPriority, type Poi } from '../features/ar';
 import { createHeightPanel, createSkyLayer, type UiPose } from '../features/sky';
@@ -31,22 +31,22 @@ import { loadLocks, saveLocks, type LockedPin } from '../state/locks';
 import { loadSettings, saveSettings, type Settings } from '../state/settings';
 import { startCamera } from '../sensors/camera';
 import { GeoSensor, type Position } from '../sensors/geo';
-import { HeightTracker, heightToFloor } from '../sensors/height';
+import { floorToHeight, HeightTracker, heightToFloor } from '../sensors/height';
 import { OrientationSensor, type OrientationState } from '../sensors/orientation';
 import { buildDebugPanel } from './debug';
 import { effectiveHfov } from './fov';
 import { el, formatDistance } from './dom';
-import { Hud, type PoiTarget, type UiTarget } from './hud';
-import { HorizonSheet, LocksSheet, MoreSheet, SettingsSheet } from './sheets';
+import { directionWord, Hud, shortDistance, type Answer, type PoiTarget, type UiTarget } from './hud';
+import { HorizonSheet, LocksSheet, SettingsSheet } from './sheets';
+import { createMoreSheet, type MoreTarget } from './more';
+import { I_CLOSE_DARK, I_DIRECTIONS, I_MAP, I_MORE, I_PINS, I_RECENTER, I_SAVE_PIN, I_SHUTTER, I_SPARKLE, svg } from './icons';
+import { trapDialog, type DialogHandle } from './a11y';
 import { buildStartScreen } from './start';
 import { showFirstRunHint } from './hint';
-import { showCalibration, startCalibrationWatch } from './calibrate';
+import { GOOD_DEG, OK_DEG, showCalibration, startCalibrationWatch } from './calibrate';
 import { toast } from './toast';
 import { IdentifyError, getGeminiKey, buildContext, identifyTarget, createIdentifyButton, createIdentifyCard, errorMessage, type CandidatePoi } from '../features/identify';
 
-type View = 'split' | 'map' | 'camera';
-const VIEWS: View[] = ['split', 'map', 'camera'];
-const VIEW_LABEL: Record<View, string> = { split: 'Split', map: 'Map', camera: 'Camera' };
 const NO_SENSOR_TIMEOUT_MS = 2000;
 const MAP_UPDATE_MS = 200;
 /** Layers are refreshed at least this often even without sensor events (aircraft dead reckoning, sun). */
@@ -60,6 +60,12 @@ const SETTINGS_DEBOUNCE_MS = 150;
 const GROUND_RECHECK_M = 20;
 /** Recompute the horizon only after moving this far (m). */
 const HORIZON_MOVE_M = 500;
+/** Map card grow / shrink animation (ms); matches the CSS transition. */
+const MAP_ANIM_MS = 560;
+/** A tapped place stays the target until it leaves the view by this much (deg beyond the edge). */
+const POI_LEAVE_DEG = 8;
+const nf = new Intl.NumberFormat('en-US');
+const isIos = (): boolean => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 /** Manual distance slider: 0..1000 maps logarithmically to 10 m..50 km. */
 const sliderToDist = (v: number): number => 10 * 5000 ** (v / 1000);
@@ -83,7 +89,9 @@ export function mountApp(root: HTMLElement): void {
 
   const debugQuery = new URLSearchParams(location.search).get('debug') === '1';
   let debug = debugQuery;
-  let view: View = 'split';
+  let mapOpen = false;
+  let mapAnimTimer: ReturnType<typeof setTimeout> | undefined;
+  let mapDialog: DialogHandle | null = null;
   let mode: 'auto' | 'manual' = 'auto';
   let manualDist = 1000;
   let autoResult: TargetEstimate | null = null;
@@ -124,6 +132,7 @@ export function mountApp(root: HTMLElement): void {
         if (!pendingLock) return;
         pendingLock = false;
         toast("Couldn't get a steady fix", 'warn');
+        dirty = true;
       }, PENDING_LOCK_TIMEOUT_MS);
     }
   }
@@ -172,16 +181,39 @@ export function mountApp(root: HTMLElement): void {
   const sky = createSkyLayer(cameraPane);
   const skyline = createHorizonOverlay(cameraPane);
   skyline.setVisible(false);
-  const ar = createArLayer(cameraPane, { filter: (p) => !hidden.has(p.id) });
+  // Faint place tags; the answer's own place is not repeated, and tags keep clear of the answer label.
+  const ar = createArLayer(cameraPane, {
+    filter: (p) => !hidden.has(p.id) && p.name !== hud.answer?.name,
+    obstacles: () => {
+      const cx = camW / 2;
+      const cy = camH / 2;
+      return hud.answer ? [{ left: cx - 130, top: cy - 150, width: 260, height: 196 }] : [{ left: cx - 100, top: cy - 30, width: 200, height: 92 }];
+    },
+  });
   const airLayer = createAircraftLayer(cameraPane);
   cameraPane.append(hud.root);
-  createCaptureButton(hud.fab, {
-    onCapture: () => capture(),
-  });
+  hud.onLabel = () => moreSheet.open();
+  hud.onClear = () => clearPoi();
+  hud.onAnswer = () => refreshMapCard();
 
-  // "What is that?" (AI identify): left of the shutter, only while enabled in settings.
-  const idWrap = el('div', { class: 'id-wrap hidden', 'data-testid': 'identify-wrap' });
-  hud.fab.prepend(idWrap);
+  // ---- top bar: pins · facing · more ----
+  const pinsBadge = el('span', { class: 'gbadge', 'data-testid': 'locks-count', 'aria-hidden': 'true', text: String(locks.length) });
+  const locksBtn = el('button', { type: 'button', class: 'glassbtn pins', 'data-testid': 'locks-button', 'aria-haspopup': 'dialog', 'aria-label': `Saved pins, ${locks.length}`, onclick: () => locksSheet.show() }, svg(I_PINS), pinsBadge);
+  pinsBadge.classList.toggle('hidden', locks.length === 0);
+  const moreBtn = el('button', { type: 'button', class: 'glassbtn more', 'data-testid': 'more-button', 'aria-label': 'More', 'aria-haspopup': 'dialog', onclick: () => moreSheet.open() }, svg(I_MORE));
+  const topbar = el('div', { class: 'topbar' }, locksBtn, hud.facing, moreBtn);
+
+  // ---- bottom row: minimap · shutter (save pin) · what is that? ----
+  const mapEl = el('div', { class: 'map', 'data-testid': 'map', role: 'region', 'aria-label': 'Map' });
+  const miniHost = el('div', { class: 'mini-host', inert: true }, mapEl);
+  const miniBtn = el('button', { type: 'button', class: 'mini-hit', 'data-testid': 'minimap', 'aria-label': 'Show on map', 'aria-expanded': 'false', onclick: () => openMap() });
+  const mini = el('div', { class: 'mini' }, el('span', { class: 'mini-fallback', 'aria-hidden': 'true' }, svg(I_MAP)), miniHost, miniBtn);
+  const shutter = el('button', { type: 'button', class: 'shutter', 'data-testid': 'shutter', 'aria-label': 'Save pin', onclick: () => lock() }, el('span', { class: 'disc' }, svg(I_SHUTTER)));
+  // "What is that?" (AI identify). Shown unless switched off in settings; the consent dialog gates the first use.
+  const idWrap = el('div', { class: 'ask', 'data-testid': 'identify-wrap' });
+  const bottombar = el('div', { class: 'bottombar' }, mini, shutter, idWrap);
+  const flash = el('div', { class: 'flash', 'aria-hidden': 'true' });
+
   let identifyCtl: AbortController | null = null;
   const identifyCard = createIdentifyCard(document.body, {
     getPois: () => pois,
@@ -193,6 +225,8 @@ export function mountApp(root: HTMLElement): void {
   });
   const identifyBtn = createIdentifyButton(idWrap, { onPress: () => void runIdentify() });
   identifyBtn.el.dataset.testid = 'identify-button';
+  identifyBtn.el.classList.add('ask-btn');
+  identifyBtn.el.replaceChildren(svg(I_SPARKLE));
   identifyCard.el.dataset.testid = 'identify-card';
   async function runIdentify(): Promise<void> {
     identifyCtl?.abort();
@@ -239,40 +273,44 @@ export function mountApp(root: HTMLElement): void {
 
   const navCard = el('div', { class: 'nav-card hidden', 'data-testid': 'nav-card' });
   const measureWrap = el('div', { class: 'measure-wrap hidden', 'data-testid': 'measure-wrap' });
-  cameraPane.append(navCard, measureWrap);
 
-  const mapEl = el('div', { class: 'map', 'data-testid': 'map', role: 'region', 'aria-label': 'Map' });
-  const recenter = el('button', { class: 'btn recenter hidden', 'data-testid': 'recenter', 'aria-label': 'Recenter map on my position', onclick: () => map?.recenter() }, el('span', { 'aria-hidden': 'true' }, '⌖'), ' Recenter');
+  // ---- map card (the minimap grows into it) ----
+  const mapTitleId = 'map-card-title';
+  const mapTitle = el('h2', { id: mapTitleId, 'data-testid': 'map-title' });
+  const mapSub = el('div', { class: 'mc-sub', 'data-testid': 'map-sub' });
+  const mapHost = el('div', { class: 'mc-map' });
+  const recenter = el('button', { type: 'button', class: 'mc-round recenter hidden', 'data-testid': 'recenter', 'aria-label': 'Back to my position', onclick: () => map?.recenter() }, svg(I_RECENTER));
+  const northNeedle = el('span', { class: 'needle', 'aria-hidden': 'true' });
+  const northBtn = el('button', { type: 'button', class: 'mc-round north', 'data-testid': 'map-north', 'aria-label': 'Show north up', onclick: () => toggleNorth() }, northNeedle, el('b', { 'aria-hidden': 'true' }, 'N'));
   const airAttrib = el('div', { class: 'air-attrib hidden', 'data-testid': 'air-attrib' }, 'Aircraft data: ', el('a', { href: 'https://adsb.lol', target: '_blank', rel: 'noopener noreferrer' }, 'adsb.lol (ODbL)'), ' / adsb.fi');
-  const mapPane = el('div', { class: 'pane pane-map' }, mapEl, recenter, airAttrib);
-
-  const tool = (icon: string, label: HTMLElement | string): Node[] => [el('span', { class: 'tool-icon', 'aria-hidden': 'true' }, icon), typeof label === 'string' ? el('span', { class: 'tool-label' }, label) : label];
-  const lockBtn = el('button', { class: 'btn tool', 'data-testid': 'lock-button', 'aria-label': 'Save pin', onclick: () => lock() }, ...tool('📍', 'Save pin'));
-  const modeBtn = el('button', { class: 'btn small', 'data-testid': 'mode-toggle', 'aria-label': 'Distance mode: Auto', onclick: toggleMode }, 'Auto');
-  const locksBtn = el('button', { class: 'btn tool', 'data-testid': 'locks-button', 'aria-haspopup': 'dialog', 'aria-label': `Pins, ${locks.length} saved`, onclick: () => locksSheet.show() }, ...tool('📌', el('span', { class: 'tool-label' }, 'Pins ', el('span', { class: 'badge', 'data-testid': 'locks-count', text: String(locks.length) }))));
-  const viewLabel = el('span', { class: 'tool-label', text: VIEW_LABEL.split });
-  const viewBtn = el('button', { class: 'btn tool', 'data-testid': 'view-toggle', 'aria-label': `View: ${VIEW_LABEL.split}`, onclick: cycleView }, ...tool('◧', viewLabel));
-  const moreBtn = el('button', { class: 'btn tool', 'data-testid': 'more-button', 'aria-label': 'More tools', 'aria-haspopup': 'dialog', onclick: () => moreSheet.show() }, ...tool('⋯', 'More'));
-
+  const modeBtn = el('button', { type: 'button', class: 'mc-link', 'data-testid': 'mode-toggle', 'aria-pressed': 'false', onclick: toggleMode }, 'Set distance yourself');
   const manualOut = el('output', { 'data-testid': 'manual-out', text: formatDistance(manualDist) });
-  const manualInput = el('input', { type: 'range', min: 0, max: 1000, step: 1, value: Math.round((1000 * Math.log(manualDist / 10)) / Math.log(5000)), 'data-testid': 'manual-slider' });
+  const manualInput = el('input', { type: 'range', min: 0, max: 1000, step: 1, value: Math.round((1000 * Math.log(manualDist / 10)) / Math.log(5000)), 'aria-label': 'Distance', 'data-testid': 'manual-slider' });
   manualInput.addEventListener('input', () => {
     manualDist = sliderToDist(parseFloat(manualInput.value));
     manualOut.textContent = formatDistance(manualDist);
+    manualInput.setAttribute('aria-valuetext', formatDistance(manualDist));
     dirty = true;
   });
-  const manualRow = el('label', { class: 'row manual hidden' }, el('span', {}, 'Distance'), manualInput, manualOut);
-  hud.manualSlot.append(manualRow);
-  hud.detailsExtra.append(el('div', { class: 'row' }, el('span', {}, 'Distance mode'), modeBtn));
+  const manualRow = el('div', { class: 'mc-manual hidden' }, el('span', { 'aria-hidden': 'true' }, 'Distance'), manualInput, manualOut);
+  const mapSave = el('button', { type: 'button', class: 'mc-btn', 'data-testid': 'map-save', onclick: () => lock() }, svg(I_SAVE_PIN), 'Save pin');
+  const directions = el('a', { class: 'mc-btn primary', 'data-testid': 'map-directions', target: '_blank', rel: 'noopener noreferrer', 'aria-disabled': 'true' }, svg(I_DIRECTIONS), 'Directions');
+  const mapClose = el('button', { type: 'button', class: 'mc-close', 'data-testid': 'map-close', 'aria-label': 'Close map', onclick: () => closeMap() }, el('span', {}, svg(I_CLOSE_DARK)));
+  const mapCard = el('section', { class: 'mapcard', 'data-testid': 'map-card', 'aria-labelledby': mapTitleId, inert: true },
+    mapHost,
+    el('div', { class: 'mc-head' }, el('div', { class: 'grab', 'aria-hidden': 'true' }), mapTitle, mapSub, modeBtn, mapClose),
+    northBtn,
+    recenter,
+    airAttrib,
+    el('div', { class: 'mc-foot' }, manualRow, el('div', { class: 'mc-actions' }, mapSave, directions)),
+  );
 
   const debugUi = buildDebugPanel((heading, pitch) => {
     orientation.setManual({ heading, pitch }); // only when the user moves a slider
     dirty = true;
   });
   const debugPanel = debugUi.root;
-  debugPanel.classList.add('hidden');
-
-  const toolbar = el('div', { class: 'toolbar', role: 'group', 'aria-label': 'Main controls' }, el('div', { class: 'toolbar-row' }, lockBtn, locksBtn, viewBtn, moreBtn), debugPanel);
+  debugPanel.classList.add('hidden', 'debug-dock');
 
   const rotateOverlay = el('div', { class: 'rotate-overlay hidden', 'data-testid': 'rotate-overlay', role: 'alert' }, el('div', {}, el('div', { class: 'rotate-icon', 'aria-hidden': 'true' }, '⟳'), el('p', {}, 'Rotate your phone to portrait. Point works upright only.')));
 
@@ -294,8 +332,7 @@ export function mountApp(root: HTMLElement): void {
       locksSheet.render();
     },
     onShow(l) {
-      view = view === 'camera' ? 'split' : view;
-      applyView();
+      openMap();
       map?.flyTo(l);
     },
     onNavigate: startNav,
@@ -324,10 +361,7 @@ export function mountApp(root: HTMLElement): void {
     onShowOnMap(meta) {
       if (!meta.target) return;
       gallerySheet.close();
-      if (view === 'camera') {
-        view = 'split';
-        applyView();
-      }
+      openMap();
       map?.showShotMarker({ lat: meta.target.lat, lon: meta.target.lon });
     },
   });
@@ -337,13 +371,6 @@ export function mountApp(root: HTMLElement): void {
     onClose() {
       if (!settings.showSkyline) horizonJob?.ctl.abort();
     },
-  });
-  const moreSheet = new MoreSheet({
-    settings: () => settingsSheet.show(),
-    tri: () => openTri(),
-    measure: () => toggleMeasure(),
-    gallery: () => void gallerySheet.open(),
-    horizon: () => horizonSheet.show(),
   });
 
   // ---- feature panels ----
@@ -369,10 +396,7 @@ export function mountApp(root: HTMLElement): void {
       toast(`Saved triangulated pin at ${formatDistance(p.distance)}`);
     },
     onShowOnMap(fc) {
-      if (view === 'camera') {
-        view = 'split';
-        applyView();
-      }
+      openMap();
       map?.showTri(fc as unknown as GeoJSON.FeatureCollection);
       tri.close();
     },
@@ -397,15 +421,79 @@ export function mountApp(root: HTMLElement): void {
   let navPin: LockedPin | null = null;
   let navArrow: NavArrow | null = null;
 
-  // POI lock/clear buttons live in the HUD readout.
-  hud.actions.append(
-    el('button', { class: 'btn small primary', 'data-testid': 'poi-lock', onclick: () => lock() }, el('span', { 'aria-hidden': 'true' }, '📍'), ' Save as pin'),
-    el('button', { class: 'btn small', 'data-testid': 'poi-clear', onclick: () => clearPoi() }, el('span', { 'aria-hidden': 'true' }, '✕'), ' Clear'),
+  const main = el('main', { class: 'main hidden', 'data-testid': 'main' },
+    cameraPane,
+    el('div', { class: 'shade-bot', 'aria-hidden': 'true' }),
+    navCard,
+    measureWrap,
+    topbar,
+    debugPanel,
+    bottombar,
+    mapCard,
+    flash,
   );
-
-  const main = el('main', { class: 'main view-split hidden', 'data-testid': 'main' }, cameraPane, toolbar, mapPane);
   const start = buildStartScreen(() => void onStart());
-  root.append(start, main, settingsSheet.root, locksSheet.root, moreSheet.root, horizonSheet.root, rotateOverlay);
+  root.append(start, main, settingsSheet.root, locksSheet.root, horizonSheet.root, rotateOverlay);
+
+  // ---- More sheet (details, tools, settings) ----
+  const moreSheet = createMoreSheet({
+    host: root,
+    getTarget: moreTarget,
+    onMap: () => openMap(),
+    onSavePin: () => lock(),
+    onPhoto: () => void capture(),
+    onIdentify: () => identifyBtn.el.click(),
+    getHeight() {
+      const h = effectiveEyeHeight();
+      const auto = settings.eyeHeightMode !== 'manual';
+      return { floor: heightToFloor(h), heightM: h, auto, confident: !auto || heightTracker.estimate(groundElev).confidence === 'good' };
+    },
+    setFloor(f) {
+      if (f === 'auto') settings.eyeHeightMode = 'auto';
+      else {
+        settings.eyeHeightMode = 'manual';
+        settings.eyeHeight = floorToHeight(f);
+      }
+      applySettings();
+      moreSheet.refresh();
+    },
+    getCompass() {
+      const o = orientation.state;
+      if (o.source === 'none' || o.heading === null) return { status: 'none', accuracyDeg: null };
+      if (o.source === 'manual') return { status: 'good', accuracyDeg: null };
+      const a = o.accuracyDeg;
+      return { status: o.needsCalibration || a > OK_DEG ? 'poor' : a > GOOD_DEG ? 'ok' : 'good', accuracyDeg: a };
+    },
+    onFixCompass: () => void showCalibration(orientation, { quick: true, skipPointStep: true }),
+    settings: {
+      get: () => settings,
+      set(k, v) {
+        settings[k] = v;
+        scheduleApplySettings();
+      },
+    },
+    getPinCount: () => locks.length,
+    onPins: () => locksSheet.show(),
+    onSettings: () => settingsSheet.show(),
+    getTech: () => hud.tech(),
+    onTriangulate: () => openTri(),
+    onMeasure: () => toggleMeasure(),
+    onGallery: () => void gallerySheet.open(),
+    onHorizon: () => horizonSheet.show(),
+  });
+
+  function moreTarget(): MoreTarget | null {
+    const a = hud.answer;
+    if (!a) return null;
+    return {
+      name: a.name,
+      kind: a.kind,
+      distanceM: a.distanceM,
+      ...(a.tall && a.elevationM !== null ? { heightM: a.elevationM } : {}),
+      ...(pos ? { bearingDeg: bearingTo(pos, a) } : {}),
+      rough: a.rough,
+    };
+  }
 
   // ---- POIs ----
   const poiService = createPoiService({ elevationAt: (la, lo) => terrain.getElevation(la, lo, 12) });
@@ -417,7 +505,6 @@ export function mountApp(root: HTMLElement): void {
   function selectPoi(poi: Poi): void {
     poiTarget = poi;
     setPending(false);
-    toast(`Target: ${poi.name}`);
     dirty = true;
   }
   ar.setOnSelect(selectPoi);
@@ -596,25 +683,106 @@ export function mountApp(root: HTMLElement): void {
   }
   let lastPose: (Pose & { lat: number; lon: number; eyeElev: number }) | null = null;
 
-  function applyView(): void {
-    main.classList.remove(...VIEWS.map((v) => `view-${v}`));
-    main.classList.add(`view-${view}`);
-    viewLabel.textContent = VIEW_LABEL[view];
-    viewBtn.setAttribute('aria-label', `View: ${VIEW_LABEL[view]}`);
-    requestAnimationFrame(() => map?.resize());
-    setTimeout(() => map?.resize(), 250);
+  /** The minimap grows into the map card (camera stays visible above it). */
+  function openMap(): void {
+    if (mapOpen) return;
+    mapOpen = true;
+    clearTimeout(mapAnimTimer);
+    layoutMapCard();
+    // Grow out of the minimap: scale from its centre.
+    const mr = mini.getBoundingClientRect();
+    mapCard.classList.add('measure');
+    const cr = mapCard.getBoundingClientRect();
+    mapCard.classList.remove('measure');
+    if (cr.width > 0) mapCard.style.transformOrigin = `${mr.left + mr.width / 2 - cr.left}px ${mr.top + mr.height / 2 - cr.top}px`;
+    mapHost.append(mapEl);
+    miniHost.inert = true;
+    mapCard.inert = false;
+    main.classList.add('map-open');
+    miniBtn.setAttribute('aria-expanded', 'true');
+    map?.setDetail(true);
+    map?.resize();
+    refreshMapCard();
+    mapDialog = trapDialog(mapCard, () => closeMap(), { modal: false, initialFocus: mapClose, opener: miniBtn });
+    mapDirty = true;
   }
-  function cycleView(): void {
-    view = VIEWS[(VIEWS.indexOf(view) + 1) % VIEWS.length];
-    applyView();
+  /**
+   * Card height and how far the camera slides up, so the answer label stays visible between the top
+   * bar and the card on any screen (PWA 844 pt, Safari with toolbars ~660 pt, SE…).
+   */
+  function layoutMapCard(): void {
+    const h = main.clientHeight;
+    if (!h) return;
+    const top = topbar.getBoundingClientRect().bottom;
+    const cardH = Math.round(Math.max(300, Math.min(560, h * 0.56, h - top - 238)));
+    const cardTop = h - 8 - cardH;
+    const reticle = Math.max(top + 160, cardTop - 90);
+    main.style.setProperty('--mc-h', `${cardH}px`);
+    main.style.setProperty('--map-shift', `${Math.round(Math.min(0, reticle - h / 2))}px`);
+  }
+  window.addEventListener('resize', () => mapOpen && layoutMapCard());
+  function closeMap(): void {
+    if (!mapOpen) return;
+    mapOpen = false;
+    main.classList.remove('map-open');
+    miniBtn.setAttribute('aria-expanded', 'false');
+    mapCard.inert = true;
+    mapDialog?.release();
+    mapDialog = null;
+    clearTimeout(mapAnimTimer);
+    mapAnimTimer = setTimeout(() => {
+      if (mapOpen) return;
+      miniHost.append(mapEl);
+      map?.setDetail(false);
+      map?.recenter();
+      map?.resize();
+      mapDirty = true;
+    }, MAP_ANIM_MS);
+  }
+  function toggleNorth(): void {
+    if (!map) return;
+    map.setHeadingUp(!map.isHeadingUp());
+    northBtn.setAttribute('aria-label', map.isHeadingUp() ? 'Show north up' : 'Turn map to face your direction');
+  }
+  /** Title, "12.4 km southwest · 2,128 m high", directions link, pin label on the map. */
+  function refreshMapCard(): void {
+    const a = hud.answer;
+    const brg = a && pos ? bearingTo(pos, a) : null;
+    const name = a ? a.name : 'Nothing picked yet';
+    if (mapTitle.textContent !== name) mapTitle.textContent = name;
+    let sub = 'Point at something to see where it is';
+    if (a) {
+      sub = `${a.rough ? 'about ' : ''}${shortDistance(a.distanceM)}${brg !== null ? ` ${directionWord(brg)}` : ''}`;
+      if (a.tall && a.elevationM !== null) sub += ` · ${nf.format(Math.round(a.elevationM))} m high`;
+    }
+    if (mapSub.textContent !== sub) mapSub.textContent = sub;
+    if (a) {
+      const ll = `${a.lat.toFixed(6)},${a.lon.toFixed(6)}`;
+      const href = isIos() ? `https://maps.apple.com/?daddr=${ll}` : `https://www.google.com/maps/dir/?api=1&destination=${ll}`;
+      if (directions.getAttribute('href') !== href) directions.setAttribute('href', href);
+      directions.removeAttribute('aria-disabled');
+      directions.removeAttribute('tabindex');
+    } else {
+      directions.removeAttribute('href');
+      directions.setAttribute('aria-disabled', 'true');
+      directions.setAttribute('tabindex', '-1');
+    }
+    mapSave.disabled = !a;
+    map?.setTargetLabel(a ? mapLabel(a) : null);
+    moreSheet.refresh();
+  }
+  function mapLabel(a: Answer): { name: string; sub: string; distance: string; rough: boolean; icon: string } {
+    const sub = a.elevationM !== null && a.tall ? `${nf.format(Math.round(a.elevationM))} m` : a.kind;
+    return { name: a.name, sub, distance: `${a.rough ? '~' : ''}${shortDistance(a.distanceM)}`, rough: a.rough, icon: a.icon };
   }
   function toggleMode(): void {
     poiTarget = null;
     setPending(false);
     mode = mode === 'auto' ? 'manual' : 'auto';
-    modeBtn.textContent = mode === 'auto' ? 'Auto' : 'Manual';
-    modeBtn.setAttribute('aria-label', `Distance mode: ${modeBtn.textContent}`);
+    modeBtn.textContent = mode === 'auto' ? 'Set distance yourself' : 'Back to automatic distance';
+    modeBtn.setAttribute('aria-pressed', String(mode === 'manual'));
     manualRow.classList.toggle('hidden', mode === 'auto');
+    mapCard.classList.toggle('manual', mode === 'manual');
     dirty = true;
   }
   function clearPoi(): void {
@@ -623,27 +791,9 @@ export function mountApp(root: HTMLElement): void {
   }
   function toggleMeasure(on = measureWrap.classList.contains('hidden')): void {
     measureWrap.classList.toggle('hidden', !on);
-    if (on && view === 'map') {
-      view = 'split';
-      applyView();
-    }
+    if (on) closeMap();
   }
-  /** "Show on map": frame you and the current target on the map (leaving camera-only view if needed). */
-  function showTargetOnMap(): void {
-    const t = currentTarget();
-    if (!t || t.method === 'none' || !pos) return;
-    if (view === 'camera') {
-      view = 'split';
-      applyView();
-    }
-    map?.fitTo([{ lat: pos.lat, lon: pos.lon }, { lat: t.lat, lon: t.lon }]);
-  }
-  hud.onShowMap = showTargetOnMap;
   function openTri(): void {
-    if (view === 'map') {
-      view = 'split';
-      applyView();
-    }
     if (tri.session.getSnapshot().phase === 'idle') {
       const t = currentTarget();
       const d = t && t.method !== 'none' ? t.distance : 0;
@@ -659,10 +809,7 @@ export function mountApp(root: HTMLElement): void {
     navCard.append(el('span', { class: 'fine nav-name', 'data-testid': 'nav-name' }, l.name ?? 'Pin'), el('button', { class: 'btn small', 'aria-label': 'Stop navigation', 'data-testid': 'nav-stop', onclick: stopNav }, '✕'));
     navCard.classList.remove('hidden');
     if (pos && lastPose) navArrow.update(navInfo(pos, lastPose.heading, l)); // no empty first paint
-    if (view === 'map') {
-      view = 'split';
-      applyView();
-    }
+    closeMap();
     dirty = true;
   }
   function stopNav(): void {
@@ -675,9 +822,11 @@ export function mountApp(root: HTMLElement): void {
   function persistLocks(): void {
     const ok = saveLocks(locks) as unknown;
     if (ok === false) toast("Couldn't save pin — storage full", 'error');
-    locksBtn.querySelector('.badge')!.textContent = String(locks.length);
-    locksBtn.setAttribute('aria-label', `Pins, ${locks.length} saved`);
+    pinsBadge.textContent = String(locks.length);
+    pinsBadge.classList.toggle('hidden', locks.length === 0);
+    locksBtn.setAttribute('aria-label', `Saved pins, ${locks.length}`);
     map?.setLocks(locks);
+    moreSheet.refresh();
   }
   function newId(): string {
     return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -699,6 +848,9 @@ export function mountApp(root: HTMLElement): void {
       toast('Waiting for a GPS fix', 'warn');
       return;
     }
+    flash.classList.remove('on');
+    void flash.offsetWidth;
+    flash.classList.add('on');
     const paneRect = cameraPane.getBoundingClientRect();
     const labels: CaptureLabel[] = [];
     const place = (node: Element, text: string, sub: string | undefined, kind: CaptureLabel['kind']): void => {
@@ -745,7 +897,7 @@ export function mountApp(root: HTMLElement): void {
       toast(`Capture failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
       return null;
     });
-    if (shot) toast('Saved to gallery');
+    if (shot) toast('Saved to gallery', 'ok');
   }
 
   function lock(): void {
@@ -770,8 +922,7 @@ export function mountApp(root: HTMLElement): void {
             Math.abs(input.pitch - cp!.pitch) > LOCK_MAX_STALE_PITCH_DEG ||
             haversine(input, pos) > Math.max(5, pos.accuracy))
         ) {
-          // The cached result belongs to an older aim: wait for the next one.
-          if (!pendingLock) toast('Hold steady…', 'info', 1500);
+          // The cached result belongs to an older aim: quietly wait for the next one.
           setPending(true);
           dirty = true;
           return;
@@ -788,10 +939,14 @@ export function mountApp(root: HTMLElement): void {
       distance: t.distance,
       bearing,
       method: t.method,
-      ...(t.method === 'poi' ? { name: t.name } : {}),
+      ...(t.method === 'poi' ? { name: t.name } : hud.answer ? { name: hud.answer.name } : {}),
     });
     persistLocks();
-    toast(`Locked pin at ${formatDistance(t.distance)}`);
+    const name = t.method === 'poi' ? t.name : hud.answer?.name;
+    toast(name ? `Pinned ${name}` : `Pinned a spot ${formatDistance(t.distance)} away`, 'ok');
+    shutter.classList.remove('saved');
+    void shutter.offsetWidth;
+    shutter.classList.add('saved');
   }
   function enableDebugPanel(): void {
     if (!debug) toast('No compass detected: debug controls enabled', 'warn');
@@ -875,6 +1030,7 @@ export function mountApp(root: HTMLElement): void {
         lon: poiTarget.lon,
         elevation: poiTarget.elev ?? 0,
         name: poiTarget.name,
+        kind: poiTarget.kind,
         uncertainty: null,
       };
       return t;
@@ -974,10 +1130,8 @@ export function mountApp(root: HTMLElement): void {
     toast('Map unavailable on this device (WebGL)', 'warn', 5000);
     mapEl.replaceChildren(el('p', { class: 'map-unavailable', 'data-testid': 'map-unavailable', role: 'status' }, 'Map unavailable on this device (WebGL)'));
     recenter.classList.add('hidden');
-    if (view === 'split' || view === 'map') {
-      view = 'camera';
-      applyView();
-    }
+    northBtn.classList.add('hidden');
+    mini.classList.add('no-map');
   }
 
   async function onStart(): Promise<void> {
@@ -995,10 +1149,11 @@ export function mountApp(root: HTMLElement): void {
     main.classList.remove('hidden');
     document.body.classList.add('running');
     // Calibration is the first thing after Start; the toolbar tour follows it. `?nocal=1` skips both (e2e).
+    const tour = { map: miniBtn, lock: shutter, ask: idWrap, more: moreBtn };
     if (new URLSearchParams(location.search).get('nocal') === '1') {
-      showFirstRunHint(document.body, { lock: lockBtn, mode: hud.showMapBtn, more: moreBtn });
+      showFirstRunHint(document.body, tour);
     } else {
-      void showCalibration(orientation).then(() => showFirstRunHint(document.body, { lock: lockBtn, mode: hud.showMapBtn, more: moreBtn }));
+      void showCalibration(orientation).then(() => showFirstRunHint(document.body, tour));
       startCalibrationWatch(orientation);
     }
     try {
@@ -1006,6 +1161,7 @@ export function mountApp(root: HTMLElement): void {
       map = m;
       m.setLocks(locks);
       m.onFollow((f) => recenter.classList.toggle('hidden', f));
+      m.onRotate((b) => (northNeedle.style.transform = `rotate(${-b}deg)`));
       m.onClick((p) => {
         if (debug) {
           geo.setManual(p.lat, p.lon);
@@ -1014,10 +1170,7 @@ export function mountApp(root: HTMLElement): void {
       });
       m.whenLoaded(() => {
         airMap = addAircraftLayer(m.map, (id) => {
-          if (view === 'map') {
-            view = 'split';
-            applyView();
-          }
+          closeMap();
           airLayer.select(id);
         });
         airMap.setVisible(settings.showAircraft);
@@ -1106,8 +1259,16 @@ export function mountApp(root: HTMLElement): void {
     }
   }
 
+  let lastMoreRefresh = 0;
   function frame(now: number): void {
     requestAnimationFrame(frame);
+    // The More sheet lifts the camera like the prototype; keep its numbers fresh (4 Hz) while open.
+    const moreOpen = moreSheet.isOpen();
+    if (moreOpen !== main.classList.contains('more-open')) main.classList.toggle('more-open', moreOpen);
+    if (moreOpen && now - lastMoreRefresh > 250) {
+      lastMoreRefresh = now;
+      moreSheet.refresh();
+    }
     const due = now - lastLayer >= LAYER_MS;
     if (!dirty && !mapDirty && !due) return;
     const wasDirty = dirty;
@@ -1129,10 +1290,12 @@ export function mountApp(root: HTMLElement): void {
           useBuildings: settings.buildings,
         });
       }
+      // A tapped place stays the answer until it leaves the view.
+      if (poiTarget && pos && cp && Math.abs(angleDiff(bearingTo(pos, poiTarget), cp.heading)) > hfov / 2 + POI_LEAVE_DEG) poiTarget = null;
       t = currentTarget();
       hud.pois = pois;
       hud.update(cp ? { ...o, pitch: cp.pitch } : o, t, pos !== null);
-      hud.actions.classList.toggle('hidden', !poiTarget);
+      if (map && o.heading !== null) map.setHeading(o.heading);
     }
     if (mapDirty && map && pos && now - lastMapUpdate >= MAP_UPDATE_MS) {
       lastMapUpdate = now;

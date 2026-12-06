@@ -1,4 +1,6 @@
+/* "What's that?" AI section in Settings › Advanced. Grouped-list rows come from src/ui/sheet.css. */
 .id-prov [hidden] { display: none !important; }
-.id-prov select, .id-prov input { font: inherit; max-width: 60%; }
-.id-prov .id-key-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.id-prov .id-key-warn { color: inherit; opacity: 0.85; }
+.pt-sheet .id-prov .id-keybox > .pt-row::before { content: ''; position: absolute; top: 0; left: 14px; right: 0; height: 0.5px; background: var(--pt-sep); pointer-events: none; }
+.pt-sheet .id-prov .id-key-row .pt-t { font-size: 15px; color: var(--pt-label2); font-variant-numeric: tabular-nums; }
+.pt-sheet .id-prov .id-key-warn { margin: 10px 0; padding: 10px 12px; border-radius: 12px; background: rgba(255, 159, 10, 0.14); color: #ffd28a; font-size: 13px; line-height: 1.4; }
+.pt-sheet .id-prov .id-model-hint { margin: 2px 0 4px; }

@@ -14,22 +14,27 @@ export interface ArLayerOptions {
   maxDistanceM?: number;
   /** Optional per-POI visibility filter (e.g. line-of-sight results). Return false to hide. */
   filter?: (poi: Poi) => boolean;
+  /** Screen boxes the labels must keep clear of (e.g. the main answer label). */
+  obstacles?: () => { left: number; top: number; width: number; height: number }[];
 }
+
+export const LABEL_HEIGHT = 18;
 
 const STYLE_ID = 'pt-ar-style';
 const CSS = `
 .pt-ar-root{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2}
-.pt-ar-item{position:absolute;left:0;top:0;will-change:transform;pointer-events:none}
-.pt-ar-dot{position:absolute;left:-3px;top:-3px;width:6px;height:6px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.6)}
-.pt-ar-leader{position:absolute;left:0;top:0;width:1px;background:rgba(255,255,255,.8);transform-origin:0 0;box-shadow:0 0 1px rgba(0,0,0,.6)}
-.pt-ar-pill{position:absolute;left:0;top:0;box-sizing:border-box;padding:3px 8px;border:0;border-radius:10px;background:rgba(0,0,0,.62);color:#fff;font:600 12px/1.25 system-ui,sans-serif;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:auto;touch-action:manipulation;cursor:pointer}
-.pt-ar-pill small{display:block;font-weight:400;font-size:11px}
+.pt-ar-item{position:absolute;left:0;top:0;will-change:transform;pointer-events:none;opacity:.82}
+.pt-ar-dot{position:absolute;left:-3px;top:-3px;width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.9);box-shadow:0 0 0 1px rgba(0,0,0,.18),0 0 4px rgba(0,0,0,.35)}
+.pt-ar-leader{position:absolute;left:-.5px;top:0;width:1px;background:rgba(255,255,255,.6);transform-origin:0 0}
+.pt-ar-pill{position:absolute;left:0;top:0;box-sizing:border-box;margin:0;padding:0 2px;border:0;border-radius:6px;background:none;color:rgba(255,255,255,.95);font:600 12px/${LABEL_HEIGHT}px -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;letter-spacing:-.01em;text-align:center;white-space:nowrap;overflow:visible;text-overflow:clip;pointer-events:auto;touch-action:manipulation;cursor:pointer;text-shadow:0 0 2px rgba(0,0,0,.6),0 1px 6px rgba(0,0,0,.5),0 0 12px rgba(0,0,0,.25)}
+.pt-ar-pill::before{content:"";position:absolute;left:-6px;right:-6px;top:-10px;bottom:-10px}
+.pt-ar-pill small{display:inline;margin-left:4px;font-size:12px;font-weight:500;opacity:.78}
 `;
 
-export const LABEL_HEIGHT = 36;
 
+/** One line: "Titlis 34 km" (12 px semibold name + regular distance). */
 export function estimateLabelWidth(name: string, sub: string): number {
-  return Math.min(220, Math.max(60, Math.max(name.length * 7.2, sub.length * 6.2) + 16));
+  return Math.min(240, Math.max(40, name.length * 6.9 + sub.length * 6.3 + 10));
 }
 
 export function formatDistance(m: number): string {
@@ -108,7 +113,7 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
         id: poi.id,
         x: pr.x,
         y: pr.y,
-        width: estimateLabelWidth(poi.name, sub),
+        width: estimateLabelWidth(poi.name, formatDistance(pr.distance)),
         height: LABEL_HEIGHT,
         priority: poiPriority(poi.kind, pr.distance, poi.elev),
       });
@@ -118,6 +123,8 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
       screenWidth: camera.width,
       screenHeight: camera.height,
       maxLabels: options.maxLabels ?? 25,
+      obstacles: options.obstacles?.(),
+      lift: 14,
     });
     const used = new Set<string>();
     for (const p of placed) {
@@ -135,7 +142,7 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
         it.pill.textContent = '';
         it.pill.append(doc.createTextNode(m.name));
         const small = doc.createElement('small');
-        small.textContent = m.sub;
+        small.textContent = m.sub.split(' · ')[0]; // distance only; elevation stays in the accessible name
         it.pill.appendChild(small);
         it.pill.setAttribute('aria-label', `${m.name}, ${m.sub.replace(/\s*·\s*/g, ', ')}`);
       }
@@ -146,17 +153,15 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
       it.pill.style.width = `${p.width}px`;
       it.pill.style.height = `${p.height}px`;
       it.pill.style.transform = `translate(${dx.toFixed(1)}px,${dy.toFixed(1)}px)`;
-      if (p.leader) {
-        // Line from anchor to bottom-centre of the pill.
+      {
+        // Thin line from the dot up to the bottom-centre of the text (always, like a map callout).
         const tx = dx + p.width / 2;
-        const ty = dy + p.height;
-        const len = Math.hypot(tx, ty);
+        const ty = dy + p.height + 2;
+        const len = Math.max(0, Math.hypot(tx, ty) - 4);
         const ang = Math.atan2(ty, tx) - Math.PI / 2;
-        it.leader.style.display = '';
+        it.leader.style.display = len > 2 ? '' : 'none';
         it.leader.style.height = `${len.toFixed(1)}px`;
-        it.leader.style.transform = `rotate(${ang.toFixed(4)}rad)`;
-      } else {
-        it.leader.style.display = 'none';
+        it.leader.style.transform = `rotate(${ang.toFixed(4)}rad) translateY(4px)`;
       }
     }
     for (const [id, it] of items) {

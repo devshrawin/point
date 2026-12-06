@@ -1,4 +1,4 @@
-import { LngLatBounds, Map as MapLibreMap, setWorkerUrl, type ExpressionSpecification, type GeoJSONSource } from 'maplibre-gl';
+import { LngLatBounds, Map as MapLibreMap, Marker, setWorkerUrl, type ExpressionSpecification, type GeoJSONSource } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { destination, type LatLon } from '../geo/math';
@@ -34,19 +34,50 @@ export interface MapView {
   target: { pos: LatLon; near: number; far: number; farOpen: boolean } | null;
 }
 
-const SKY_LINE_M = 5000;
+/** Name / height / distance shown next to the target pin in the big map. */
+export interface TargetLabel {
+  name: string;
+  sub: string;
+  distance: string;
+  /** Pin colour: green when sure, amber when rough. */
+  rough: boolean;
+  /** White SVG glyph for the pin head (markup we own, never user text). */
+  icon?: string;
+}
 
+const SKY_LINE_M = 5000;
+const BLUE = '#0a84ff';
+/** Pixels of the map hidden under the big card's header and buttons. */
+const CARD_PAD = { top: 104, bottom: 80, left: 24, right: 24 };
+const MINI_PAD = { top: 6, bottom: 6, left: 6, right: 6 };
+const MOUNTAIN = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 19.5 9 8.5l3.6 5.6 2.1-3.1 6.8 8.5z" fill="#fff"/></svg>';
+
+/**
+ * The one MapLibre map. It lives in the round minimap or in the big map card (the app moves its
+ * container); `setDetail` switches between the two looks. Heading-up by default: the direction
+ * you are aiming is straight up, so the target sits above the blue dot.
+ */
 export class PointMap {
   readonly map: MapLibreMap;
   private following = true;
+  private headingUp = true;
+  private detail = false;
   private ready = false;
   private pending: (() => void)[] = [];
   private onFollowChange: (following: boolean) => void = () => undefined;
   private lastUser: LatLon | null = null;
+  private lastView: MapView | null = null;
   private posKey = '';
-  private lastCenter = '';
-  private zoomBucket = 0;
+  private camKey = '';
+  private heading = 0;
   private shotTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly pin: Marker;
+  private readonly pill: Marker;
+  private readonly pinName: HTMLElement;
+  private readonly pinSub: HTMLElement;
+  private readonly pillText: HTMLElement;
+  private readonly pinHead: HTMLElement;
+  private label: TargetLabel | null = null;
 
   constructor(container: HTMLElement) {
     this.map = new MapLibreMap({
@@ -63,8 +94,8 @@ export class PointMap {
           },
         },
         layers: [
-          { id: 'bg', type: 'background', paint: { 'background-color': '#0f1722' } },
-          { id: 'osm', type: 'raster', source: 'osm' },
+          { id: 'bg', type: 'background', paint: { 'background-color': '#f2efe9' } },
+          { id: 'osm', type: 'raster', source: 'osm', paint: { 'raster-saturation': -0.25, 'raster-contrast': -0.05 } },
         ],
       },
       center: [0, 20],
@@ -72,6 +103,7 @@ export class PointMap {
       attributionControl: { compact: true },
       dragRotate: false,
       pitchWithRotate: false,
+      fadeDuration: 0,
     });
     this.map.touchZoomRotate.disableRotation();
     // Compact attribution starts expanded; keep it a small collapsed (i) button (re-collapse after resize/load).
@@ -89,6 +121,29 @@ export class PointMap {
     this.map.on('dragstart', (e: { originalEvent?: unknown }) => {
       if (e.originalEvent) this.setFollowing(false);
     });
+    this.map.on('zoomstart', (e: { originalEvent?: unknown }) => {
+      if (e.originalEvent) this.setFollowing(false);
+    });
+
+    // Target pin + name (big map only) and the distance pill half-way along the sight line.
+    this.pinName = document.createElement('b');
+    this.pinSub = document.createElement('span');
+    const pinEl = document.createElement('div');
+    pinEl.className = 'pm-pin';
+    pinEl.setAttribute('aria-hidden', 'true');
+    const head = (this.pinHead = document.createElement('i'));
+    head.innerHTML = MOUNTAIN;
+    const txt = document.createElement('div');
+    txt.className = 'pm-pin-text';
+    txt.append(this.pinName, this.pinSub);
+    pinEl.append(head, txt);
+    this.pin = new Marker({ element: pinEl, anchor: 'bottom' }).setLngLat([0, 0]);
+    this.pillText = document.createElement('span');
+    const pillEl = document.createElement('div');
+    pillEl.className = 'pm-pill';
+    pillEl.setAttribute('aria-hidden', 'true');
+    pillEl.append(this.pillText);
+    this.pill = new Marker({ element: pillEl, anchor: 'center' }).setLngLat([0, 0]);
   }
 
   private addLayers(): void {
@@ -96,20 +151,27 @@ export class PointMap {
     for (const id of ['accuracy', 'band', 'cone', 'line', 'tri', 'target', 'user', 'locks', 'shot']) {
       m.addSource(id, { type: 'geojson', data: empty() });
     }
-    m.addLayer({ id: 'accuracy-fill', type: 'fill', source: 'accuracy', paint: { 'fill-color': '#4cc2ff', 'fill-opacity': 0.15 } });
-    m.addLayer({ id: 'cone-fill', type: 'fill', source: 'cone', paint: { 'fill-color': '#ff5a4f', 'fill-opacity': 0.14 } });
-    m.addLayer({ id: 'cone-outline', type: 'line', source: 'cone', paint: { 'line-color': '#ff5a4f', 'line-width': 1, 'line-opacity': 0.6 } });
-    m.addLayer({ id: 'band-fill', type: 'fill', source: 'band', paint: { 'fill-color': '#ffb020', 'fill-opacity': 0.4 } });
-    m.addLayer({ id: 'line', type: 'line', source: 'line', paint: { 'line-color': '#ff5a4f', 'line-width': 2.5, 'line-dasharray': [2, 1.5] } });
+    m.addLayer({ id: 'accuracy-fill', type: 'fill', source: 'accuracy', paint: { 'fill-color': BLUE, 'fill-opacity': 0.12 } });
+    m.addLayer({ id: 'cone-fill', type: 'fill', source: 'cone', paint: { 'fill-color': BLUE, 'fill-opacity': 0.16 } });
+    m.addLayer({ id: 'band-fill', type: 'fill', source: 'band', paint: { 'fill-color': BLUE, 'fill-opacity': 0.14 } });
+    m.addLayer({
+      id: 'line',
+      type: 'line',
+      source: 'line',
+      layout: { 'line-cap': 'round' },
+      paint: { 'line-color': BLUE, 'line-width': 3, 'line-dasharray': [0.1, 2.4] },
+    });
     const kind = (k: string) => ['==', ['get', 'kind'], k] as ExpressionSpecification;
     m.addLayer({ id: 'tri-ellipse', type: 'fill', source: 'tri', filter: kind('ellipse'), paint: { 'fill-color': '#b184ff', 'fill-opacity': 0.25 } });
-    m.addLayer({ id: 'tri-ellipse-line', type: 'line', source: 'tri', filter: kind('ellipse'), paint: { 'line-color': '#b184ff', 'line-width': 1.5 } });
-    m.addLayer({ id: 'tri-ray', type: 'line', source: 'tri', filter: kind('ray'), paint: { 'line-color': '#b184ff', 'line-width': 2.5 } });
-    m.addLayer({ id: 'tri-fix', type: 'circle', source: 'tri', filter: kind('fix'), paint: { 'circle-radius': 8, 'circle-color': '#b184ff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
-    m.addLayer({ id: 'locks', type: 'circle', source: 'locks', paint: { 'circle-radius': 7, 'circle-color': '#ffd23f', 'circle-stroke-color': '#000', 'circle-stroke-width': 2 } });
-    m.addLayer({ id: 'target', type: 'circle', source: 'target', paint: { 'circle-radius': 9, 'circle-color': '#ff5a4f', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+    m.addLayer({ id: 'tri-ellipse-line', type: 'line', source: 'tri', filter: kind('ellipse'), paint: { 'line-color': '#8e5cf0', 'line-width': 1.5 } });
+    m.addLayer({ id: 'tri-ray', type: 'line', source: 'tri', filter: kind('ray'), paint: { 'line-color': '#8e5cf0', 'line-width': 2.5 } });
+    m.addLayer({ id: 'tri-fix', type: 'circle', source: 'tri', filter: kind('fix'), paint: { 'circle-radius': 8, 'circle-color': '#8e5cf0', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+    m.addLayer({ id: 'locks', type: 'circle', source: 'locks', paint: { 'circle-radius': 6, 'circle-color': '#ff453a', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+    m.addLayer({ id: 'target', type: 'circle', source: 'target', paint: { 'circle-radius': 7, 'circle-color': '#34c759', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
     m.addLayer({ id: 'shot', type: 'circle', source: 'shot', paint: { 'circle-radius': 10, 'circle-color': '#b184ff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
-    m.addLayer({ id: 'user', type: 'circle', source: 'user', paint: { 'circle-radius': 8, 'circle-color': '#2d8cff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+    m.addLayer({ id: 'user-halo', type: 'circle', source: 'user', paint: { 'circle-radius': 16, 'circle-color': BLUE, 'circle-opacity': 0.16 } });
+    m.addLayer({ id: 'user', type: 'circle', source: 'user', paint: { 'circle-radius': 7, 'circle-color': BLUE, 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+    this.applyDetail();
   }
 
   /** Runs once the style has loaded (immediately if it already has). */
@@ -128,7 +190,7 @@ export class PointMap {
       };
       for (const f of fc.features) if (f.geometry.type !== 'Polygon') add((f.geometry as GeoJSON.LineString).coordinates);
       this.setFollowing(false);
-      if (!b.isEmpty()) this.map.fitBounds(b, { padding: 50, maxZoom: 16, duration: 500 });
+      if (!b.isEmpty()) this.map.fitBounds(b, { padding: this.pad(50), maxZoom: 16, duration: 500, bearing: 0 });
     });
   }
 
@@ -157,35 +219,131 @@ export class PointMap {
     this.onFollowChange = fn;
   }
 
+  /** Map bearing changes (for the north button). */
+  onRotate(fn: (bearing: number) => void): void {
+    this.map.on('rotate', () => fn(this.map.getBearing()));
+  }
+
+  isFollowing(): boolean {
+    return this.following;
+  }
+
   private setFollowing(v: boolean): void {
     if (this.following === v) return;
     this.following = v;
     this.onFollowChange(v);
   }
 
+  /** Back to following you (heading-up), framed on you and the target. */
   recenter(): void {
     this.setFollowing(true);
-    if (this.lastUser) this.map.easeTo({ center: [this.lastUser.lon, this.lastUser.lat], duration: 400 });
+    this.camKey = '';
+    if (this.lastView) this.whenReady(() => this.render(this.lastView!, true));
   }
 
-  /** Call when the container size changed (layout toggle). */
+  /** Heading-up (the way you aim is up) or north-up. */
+  setHeadingUp(on: boolean): void {
+    this.headingUp = on;
+    if (!this.following) this.map.easeTo({ bearing: on ? this.heading : 0, duration: 300 });
+    this.recenter();
+  }
+
+  isHeadingUp(): boolean {
+    return this.headingUp;
+  }
+
+  /** Big map (pin with name, distance pill, attribution) or the small round minimap. */
+  setDetail(on: boolean): void {
+    if (this.detail === on) return;
+    this.detail = on;
+    this.camKey = '';
+    this.whenReady(() => this.applyDetail());
+    this.syncMarkers();
+  }
+
+  private applyDetail(): void {
+    const m = this.map;
+    const d = this.detail;
+    m.setPaintProperty('line', 'line-width', d ? 3 : 2.5);
+    m.setPaintProperty('user', 'circle-radius', d ? 7 : 5);
+    m.setPaintProperty('user', 'circle-stroke-width', d ? 3 : 2);
+    m.setPaintProperty('user-halo', 'circle-radius', d ? 16 : 9);
+    m.setPaintProperty('target', 'circle-radius', d ? 6 : 5);
+    m.setPaintProperty('target', 'circle-stroke-width', d ? 2 : 2);
+    m.setLayoutProperty('target', 'visibility', d && this.label ? 'none' : 'visible');
+    m.setLayoutProperty('locks', 'visibility', d ? 'visible' : 'none');
+  }
+
+  /** Call when the container size changed. */
   resize(): void {
     this.map.resize();
+    this.camKey = '';
+    if (this.lastView) this.whenReady(() => this.render(this.lastView!, true));
   }
 
   onClick(fn: (p: LatLon) => void): void {
     this.map.on('click', (e) => fn({ lat: e.lngLat.lat, lon: e.lngLat.lng }));
   }
 
-  update(v: MapView): void {
-    this.whenReady(() => this.render(v));
+  /** Name and distance next to the target pin (big map); null hides them. */
+  setTargetLabel(l: TargetLabel | null): void {
+    const prev = this.label;
+    this.label = l;
+    if (l) {
+      if (this.pinName.textContent !== l.name) this.pinName.textContent = l.name;
+      if (this.pinSub.textContent !== l.sub) this.pinSub.textContent = l.sub;
+      if (this.pillText.textContent !== l.distance) this.pillText.textContent = l.distance;
+      this.pin.getElement().classList.toggle('rough', l.rough);
+      const icon = l.icon ?? MOUNTAIN;
+      if (this.pinHead.dataset.icon !== icon) {
+        this.pinHead.dataset.icon = icon;
+        this.pinHead.innerHTML = icon;
+      }
+    }
+    if (!prev !== !l) {
+      this.syncMarkers();
+      this.whenReady(() => this.applyDetail());
+    }
   }
 
-  private render(v: MapView): void {
+  private markersOn = false;
+  private syncMarkers(): void {
+    const on = this.detail && this.label !== null && this.lastView?.target != null;
+    if (on === this.markersOn) return;
+    this.markersOn = on;
+    if (on) {
+      this.pin.addTo(this.map);
+      this.pill.addTo(this.map);
+    } else {
+      this.pin.remove();
+      this.pill.remove();
+    }
+  }
+
+  update(v: MapView): void {
+    this.lastView = v;
+    this.whenReady(() => this.render(v, false));
+  }
+
+  /** Smooth heading-up rotation between (throttled) full updates. */
+  setHeading(h: number): void {
+    this.heading = h;
+    if (!this.ready || !this.following || !this.headingUp) return;
+    const cur = this.map.getBearing();
+    if (Math.abs(((h - cur + 540) % 360) - 180) < 0.3) return;
+    this.map.jumpTo({ bearing: h });
+  }
+
+  private pad(extra = 0): { top: number; bottom: number; left: number; right: number } {
+    const p = this.detail ? CARD_PAD : MINI_PAD;
+    return { top: p.top + extra, bottom: p.bottom + extra, left: p.left + extra, right: p.right + extra };
+  }
+
+  private render(v: MapView, force: boolean): void {
     const { user } = v;
     if (!user) return;
-    const firstFix = this.lastUser === null;
     this.lastUser = user;
+    this.heading = v.bearing;
     const posKey = `${user.lat},${user.lon},${v.accuracyM}`;
     if (posKey !== this.posKey) {
       // Position only changes on GPS fixes: don't rebuild the 120-point accuracy ring on every heading tick.
@@ -206,9 +364,10 @@ export class PointMap {
     });
     this.setData('target', { type: 'FeatureCollection', features: v.target ? [point(v.target.pos)] : [] });
 
-    const coneLen = v.target ? (v.target.farOpen ? lineLen * 1.5 : v.target.far) : SKY_LINE_M;
-    const a0 = v.bearing - v.accuracyDeg;
-    const a1 = v.bearing + v.accuracyDeg;
+    const coneLen = v.target ? (v.target.farOpen ? lineLen * 1.25 : Math.max(v.target.far, lineLen) * 1.05) : SKY_LINE_M;
+    const spread = Math.max(4, v.accuracyDeg);
+    const a0 = v.bearing - spread;
+    const a1 = v.bearing + spread;
     const wedge: [number, number][] = [[user.lon, user.lat], ...arc(user, a0, a1, coneLen), [user.lon, user.lat]];
     this.setData('cone', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [wedge] } }] });
 
@@ -221,28 +380,34 @@ export class PointMap {
       });
     } else this.setData('band', empty());
 
+    this.syncMarkers();
+    if (reach) {
+      this.pin.setLngLat([reach.lon, reach.lat]);
+      const mid = destination(user, v.bearing, lineLen / 2);
+      this.pill.setLngLat([mid.lon, mid.lat]);
+    }
+
     if (this.following) {
-      const zoom = this.zoomToFit(user, v.target ? lineLen : SKY_LINE_M);
-      const bucket = Math.round(zoom * 2);
-      const opts = { center: [user.lon, user.lat] as [number, number] };
-      if (firstFix) {
-        this.zoomBucket = bucket;
-        this.map.jumpTo({ ...opts, zoom });
-      } else if (bucket !== this.zoomBucket) {
-        this.zoomBucket = bucket;
-        this.map.easeTo({ ...opts, zoom, duration: 400 });
-      } else if (posKey !== this.lastCenter) {
-        this.lastCenter = posKey;
-        this.map.easeTo({ ...opts, duration: 250 });
-      }
+      // Frame you and the target (or a 5 km sight line): centre half-way, zoom so the line fills ~70%.
+      const mid = destination(user, v.bearing, lineLen / 2);
+      const zoom = this.zoomToFit(user, lineLen);
+      const bucket = Math.round(zoom * 4) / 4;
+      const key = `${mid.lat.toFixed(5)},${mid.lon.toFixed(5)},${bucket},${this.detail},${this.headingUp}`;
+      if (force || key !== this.camKey) {
+        this.camKey = key;
+        this.map.jumpTo({ center: [mid.lon, mid.lat], zoom: bucket, bearing: this.headingUp ? v.bearing : 0, padding: this.pad() });
+      } else if (this.headingUp) this.setHeading(v.bearing);
     }
   }
 
-  /** (MapLibre uses 512 px tiles.) Zoom at which a circle of radius `dist` around the user fits the smaller map dimension. */
+  /** (MapLibre uses 512 px tiles.) Zoom at which a line of `dist` metres fills ~70% of the visible map. */
   private zoomToFit(user: LatLon, dist: number): number {
     const c = this.map.getContainer();
-    const half = Math.max(80, Math.min(c.clientWidth, c.clientHeight) / 2) * 0.85;
-    const mpp = Math.max(dist, 30) / half;
+    const p = this.pad();
+    const h = c.clientHeight - p.top - p.bottom;
+    const w = c.clientWidth - p.left - p.right;
+    const span = Math.max(40, this.headingUp ? h : Math.min(w, h)) * (this.detail ? 0.72 : 0.62);
+    const mpp = Math.max(dist, 30) / span;
     const z = Math.log2((78271.52 * Math.cos((user.lat * Math.PI) / 180)) / mpp);
     return Math.max(3, Math.min(17, z));
   }
@@ -269,13 +434,18 @@ export class PointMap {
       const b = new LngLatBounds();
       for (const p of points) b.extend([p.lon, p.lat]);
       this.setFollowing(false);
-      if (!b.isEmpty()) this.map.fitBounds(b, { padding: 60, maxZoom: 16, duration: 500 });
+      if (!b.isEmpty()) this.map.fitBounds(b, { padding: this.pad(40), maxZoom: 16, duration: 500 });
     });
   }
 
   flyTo(p: LatLon): void {
     this.setFollowing(false);
-    this.map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(this.map.getZoom(), 14), duration: 500 });
+    this.whenReady(() => this.map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(this.map.getZoom(), 14), duration: 500, padding: this.pad() }));
+  }
+
+  /** Last known user position (for tests / recentering). */
+  get user(): LatLon | null {
+    return this.lastUser;
   }
 }
 

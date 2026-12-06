@@ -16,16 +16,17 @@ export function identifyHint(s: Pick<Settings, 'aiIdentify' | 'identifyProvider'
 }
 
 export function createIdentifyProviderSection(s: Settings, set: SetFn): HTMLElement {
-  const providerSel = el('select', { 'data-testid': 'set-ai-provider' },
-    el('option', { value: 'claude' }, 'Claude via proxy'),
-    el('option', { value: 'gemini' }, 'Gemini via proxy'),
+  const providerSel = el('select', { class: 'pt-select', 'aria-label': 'AI service', 'data-testid': 'set-ai-provider' },
+    el('option', { value: 'claude' }, 'Claude via helper'),
+    el('option', { value: 'gemini' }, 'Gemini via helper'),
     el('option', { value: 'gemini-key' }, 'Gemini with my key'),
   );
   providerSel.value = s.identifyProvider;
 
-  const masked = el('p', { class: 'fine', 'data-testid': 'gemini-key-masked' });
+  const masked = el('div', { class: 'pt-t', 'data-testid': 'gemini-key-masked' });
   const keyInput = el('input', {
     type: 'password',
+    class: 'pt-input',
     autocomplete: 'off',
     autocapitalize: 'off',
     spellcheck: 'false',
@@ -33,9 +34,10 @@ export function createIdentifyProviderSection(s: Settings, set: SetFn): HTMLElem
     'aria-label': 'Gemini API key',
     'data-testid': 'set-gemini-key',
   });
-  const clearBtn = el('button', { class: 'btn', type: 'button', 'data-testid': 'gemini-key-clear' }, 'Remove key');
+  const clearBtn = el('button', { class: 'pt-pill pt-danger', type: 'button', 'data-testid': 'gemini-key-clear' }, 'Remove key');
   const model = el('input', {
     type: 'text',
+    class: 'pt-input',
     autocomplete: 'off',
     autocapitalize: 'off',
     spellcheck: 'false',
@@ -43,12 +45,15 @@ export function createIdentifyProviderSection(s: Settings, set: SetFn): HTMLElem
     value: s.geminiModel,
     'data-testid': 'set-gemini-model',
   });
-  const keyBox = el('div', { 'data-testid': 'gemini-key-box' },
-    el('label', { class: 'row text' }, el('span', {}, 'Gemini API key'), keyInput),
-    el('div', { class: 'id-key-row' }, masked, clearBtn),
-    el('p', { class: 'fine id-key-warn', 'data-testid': 'gemini-key-warning' }, KEY_WARNING),
-    el('label', { class: 'row text' }, el('span', {}, 'Gemini model'), model),
-    el('p', { class: 'fine' }, `Default ${DEFAULT_GEMINI_MODEL}. Only letters, digits, . _ - are accepted.`),
+  const keyBox = el('div', { class: 'id-keybox', 'data-testid': 'gemini-key-box' },
+    el('label', { class: 'pt-row pt-col pt-ni' }, el('span', { class: 'pt-t' }, 'Gemini API key'), keyInput),
+    el('div', { class: 'pt-row pt-ni id-key-row' }, el('div', { class: 'pt-grow' }, masked), clearBtn),
+    el('div', { class: 'pt-row pt-ni' }, el('p', { class: 'id-key-warn', 'data-testid': 'gemini-key-warning' }, KEY_WARNING)),
+    el('label', { class: 'pt-row pt-col pt-ni' },
+      el('span', { class: 'pt-t' }, 'Gemini model'),
+      model,
+      el('span', { class: 'pt-s id-model-hint' }, `Default ${DEFAULT_GEMINI_MODEL}. Only letters, digits, . _ - are accepted.`),
+    ),
   );
 
   const notify = (): void => {
@@ -89,8 +94,8 @@ export function createIdentifyProviderSection(s: Settings, set: SetFn): HTMLElem
   });
 
   render();
-  return el('div', { class: 'id-prov', 'data-testid': 'ai-provider-section' },
-    el('label', { class: 'row text' }, el('span', {}, 'AI provider'), providerSel),
+  return el('div', { class: 'pt-group id-prov', 'data-testid': 'ai-provider-section' },
+    el('label', { class: 'pt-row pt-ni' }, el('span', { class: 'pt-grow' }, el('span', { class: 'pt-t' }, 'AI service')), providerSel),
     keyBox,
   );
 }

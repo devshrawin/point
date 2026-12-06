@@ -23,7 +23,7 @@ export interface Settings {
   showSkyline: boolean;
   /** CORS proxy for ADS-B data (see proxy/README.md); empty = direct providers only. */
   aircraftProxy: string;
-  /** Opt-in AI "What is that?" (sends camera frame + location to your proxy, which calls Anthropic). */
+  /** Show the AI "What is that?" button (on by default; nothing is sent until the user accepts the one-time consent dialog). */
   aiIdentify: boolean;
   /** AI identify backend: Claude via proxy, Gemini via proxy, or Gemini direct with the user's own key (key is stored outside settings). */
   identifyProvider: 'claude' | 'gemini' | 'gemini-key';
@@ -44,7 +44,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showAircraft: false,
   showSkyline: false,
   aircraftProxy: (import.meta.env.VITE_AIRCRAFT_PROXY as string | undefined) ?? '',
-  aiIdentify: false,
+  aiIdentify: true,
   identifyProvider: 'claude',
   geminiModel: '',
 };

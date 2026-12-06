@@ -29,6 +29,10 @@ export interface DeclutterOptions {
   maxLabels?: number;
   /** Gap between labels / anchor (px). */
   gap?: number;
+  /** Screen areas labels must not cover (e.g. the main answer label). */
+  obstacles?: { left: number; top: number; width: number; height: number }[];
+  /** Vertical gap between the anchor and the label's bottom edge (px). Default 10. */
+  lift?: number;
 }
 
 const overlaps = (a: { left: number; top: number; width: number; height: number }, b: typeof a, gap: number): boolean =>
@@ -44,14 +48,14 @@ export function declutter(labels: LabelInput[], opts: DeclutterOptions): PlacedL
     if (placed.length >= max) break;
     const left = Math.max(2, Math.min(opts.screenWidth - l.width - 2, l.x - l.width / 2));
     const step = l.height + gap;
-    const baseTop = l.y - l.height - 10;
+    const baseTop = l.y - l.height - (opts.lift ?? 10);
     let found: PlacedLabel | null = null;
     for (let k = 0; k < 12 && !found; k++) {
       const top = baseTop - k * step;
       if (top < 2) break;
       if (top + l.height > opts.screenHeight - 2) continue;
       const box = { left, top, width: l.width, height: l.height };
-      if (!placed.some((p) => overlaps(box, p, gap))) {
+      if (!placed.some((p) => overlaps(box, p, gap)) && !opts.obstacles?.some((o) => overlaps(box, o, gap))) {
         found = { id: l.id, ...box, anchorX: l.x, anchorY: l.y, leader: k > 0 || Math.abs(l.x - (left + l.width / 2)) > 4 };
       }
     }

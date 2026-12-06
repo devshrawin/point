@@ -1,4 +1,5 @@
 import { el } from './dom';
+import { I_CHECK, svg } from './icons';
 
 let root: HTMLElement | null = null;
 /** Persistent live regions (they must exist before text is inserted for screen readers to announce it). */
@@ -8,8 +9,8 @@ const DEDUPE_MS = 8000;
 const MAX_VISIBLE = 2;
 const recent = new Map<string, number>();
 
-/** Short, non-blocking message shown just below the compass tape. Newest replaces oldest (max 2). */
-export function toast(message: string, kind: 'info' | 'error' | 'warn' = 'info', ms = 2500, action?: { label: string; onClick: () => void }): void {
+/** Short, non-blocking glass capsule under the top bar. Newest replaces oldest (max 2). 'ok' adds a green tick. */
+export function toast(message: string, kind: 'info' | 'ok' | 'error' | 'warn' = 'info', ms = 2500, action?: { label: string; onClick: () => void }): void {
   if (!root) {
     polite = el('div', { class: 'toast-region', role: 'status', 'aria-live': 'polite' });
     assertive = el('div', { class: 'toast-region', role: 'alert', 'aria-live': 'assertive' });
@@ -23,7 +24,7 @@ export function toast(message: string, kind: 'info' | 'error' | 'warn' = 'info',
   if (now - (recent.get(message) ?? 0) < DEDUPE_MS) return; // de-duplicate bursts
   for (const [k, t] of recent) if (now - t >= DEDUPE_MS) recent.delete(k);
   recent.set(message, now);
-  const t = el('div', { class: `toast ${kind}`, text: message });
+  const t = el('div', { class: `toast ${kind}` }, kind === 'ok' ? svg(I_CHECK) : null, el('span', { class: 'toast-text', text: message }));
   if (action) {
     t.append(el('button', { class: 'toast-action', type: 'button', onclick: () => { action.onClick(); t.remove(); } }, action.label));
   }
