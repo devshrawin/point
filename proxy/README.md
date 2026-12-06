@@ -137,3 +137,18 @@ and other API errors.
 Privacy: each tap sends the camera frame and the user's location, heading and nearby place
 names to Anthropic through your worker. The worker stores nothing and logs nothing itself, but
 Anthropic's data handling applies; tell your users. The app asks for confirmation on first use.
+
+## Quick setup from a phone (aircraft only, no tools needed)
+
+Free ADS-B services (adsb.lol, adsb.fi) don't send CORS headers, so the browser can't call them
+directly. `aircraft-paste.js` is a dependency-free Worker you can paste in the Cloudflare dashboard:
+
+1. Sign in at dash.cloudflare.com → **Workers & Pages** → **Create** → **Create Worker** → name it
+   (e.g. `point-planes`) → **Deploy**.
+2. **Edit code** → select all, delete → paste the whole of `proxy/aircraft-paste.js` → **Deploy**.
+3. Copy the worker URL (`https://point-planes.<you>.workers.dev`).
+4. In Point: **••• → Settings → Advanced → Helper address** → paste the URL.
+5. **••• → Aircraft** on.
+
+If you host Point somewhere other than `https://devshrawin.github.io`, add that origin to
+`ALLOWED_ORIGINS` at the top of the file. Free tier: 100k requests/day.
