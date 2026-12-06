@@ -188,3 +188,5 @@ input[type='range']:focus-visible, input[type='checkbox']:focus-visible { box-sh
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
   .hint-tip i { animation: none; }
 }
+
+.map-unavailable { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; padding: 24px; text-align: center; color: #c9d4e3; font-weight: 600; }

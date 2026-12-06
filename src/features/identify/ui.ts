@@ -163,9 +163,9 @@ export function errorMessage(err: unknown): string {
       case 'rate-limited':
         return `Too many requests. Try again in ${err.retryAfterSec ?? 10} s.`;
       case 'network':
-        return 'Could not reach the proxy. Check your connection.';
+        return err.message === 'Timed out' ? 'The AI took too long. Try again.' : 'Could not reach the proxy. Check your connection.';
       case 'capture':
-        return 'Camera is not ready yet.';
+        return err.message || 'Camera is not ready yet.';
       case 'aborted':
         return 'Cancelled.';
       default:
@@ -223,7 +223,14 @@ export function createIdentifyCard(container: HTMLElement, deps: IdentifyCardDep
       const sh = el('div', 'pt-id-shimmer');
       sh.append(el('i'), el('i'), el('i'));
       sh.setAttribute('aria-hidden', 'true');
-      card.append(sh);
+      const cancelBtn = el('button', 'pt-id-secondary', 'Cancel');
+      cancelBtn.type = 'button';
+      cancelBtn.setAttribute('aria-label', 'Cancel identification');
+      cancelBtn.setAttribute('data-testid', 'identify-cancel');
+      cancelBtn.onclick = close;
+      const acts = el('div', 'pt-id-actions');
+      acts.append(cancelBtn);
+      card.append(sh, acts);
       live.textContent = 'Identifying…';
     },
     showError(err) {

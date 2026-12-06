@@ -901,11 +901,37 @@ export function mountApp(root: HTMLElement): void {
       stream?.getTracks().forEach((t) => t.stop());
       geo.stop();
     } else {
-      geo.start();
+      if (!geoDeniedShown) geo.start();
       if (!stream || stream.getTracks().every((t) => t.readyState === 'ended')) void openCamera();
       dirty = true;
     }
   });
+
+  let geoDeniedShown = false;
+  let motionDenied = false;
+  function showMotionDenied(): void {
+    motionDenied = true;
+    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const msg = ios
+      ? 'Motion access was denied. To fix: quit Safari completely (swipe it away) and reopen, or Settings › Safari › Advanced › Website Data › remove this site.'
+      : 'Motion access was denied in browser settings.';
+    const b = el('div', { class: 'banner', role: 'alert', 'data-testid': 'motion-denied' },
+      el('span', { class: 'banner-text' }, msg),
+      el('button', { class: 'btn', 'data-testid': 'manual-controls', onclick: () => { enableDebugPanel(); b.remove(); } }, 'Use manual controls'),
+      el('button', { class: 'banner-close', 'aria-label': 'Dismiss', onclick: () => b.remove() }, '✕'),
+    );
+    document.body.append(b);
+  }
+
+  function showMapUnavailable(): void {
+    toast('Map unavailable on this device (WebGL)', 'warn', 5000);
+    mapEl.replaceChildren(el('p', { class: 'map-unavailable', 'data-testid': 'map-unavailable', role: 'status' }, 'Map unavailable on this device (WebGL)'));
+    recenter.classList.add('hidden');
+    if (view === 'split' || view === 'map') {
+      view = 'camera';
+      applyView();
+    }
+  }
 
   async function onStart(): Promise<void> {
     if (started) return; // double-tap guard
@@ -913,7 +939,7 @@ export function mountApp(root: HTMLElement): void {
     start.querySelector('button')?.setAttribute('disabled', '');
     // Permission request must run inside the click handler's gesture, before any other await.
     const perm = await orientation.requestPermission();
-    if (perm === 'denied' && !debug) toast('Motion & orientation permission denied. Reload and allow it, or use debug mode (?debug=1).', 'error', 8000);
+    if (perm === 'denied' && !debug) showMotionDenied();
     if (perm === 'unsupported' && !debug) toast('Device orientation is not supported here', 'warn');
     orientation.start();
     geo.start();
@@ -922,29 +948,35 @@ export function mountApp(root: HTMLElement): void {
     main.classList.remove('hidden');
     document.body.classList.add('running');
     showFirstRunHint(document.body, { lock: lockBtn, mode: modeBtn, more: moreBtn });
-    map = new PointMap(mapEl);
-    map.setLocks(locks);
-    map.onFollow((f) => recenter.classList.toggle('hidden', f));
-    map.onClick((p) => {
-      if (debug) {
-        geo.setManual(p.lat, p.lon);
-        toast('Debug position set');
-      }
-    });
-    map.whenLoaded(() => {
-      airMap = addAircraftLayer(map!.map, (id) => {
-        if (view === 'map') {
-          view = 'split';
-          applyView();
+    try {
+      const m = new PointMap(mapEl);
+      map = m;
+      m.setLocks(locks);
+      m.onFollow((f) => recenter.classList.toggle('hidden', f));
+      m.onClick((p) => {
+        if (debug) {
+          geo.setManual(p.lat, p.lon);
+          toast('Debug position set');
         }
-        airLayer.select(id);
       });
-      airMap.setVisible(settings.showAircraft);
-      if (airCtl) airMap.update(airCtl.getAircraft());
-    });
-    if (sharedFly) {
-      map.flyTo(sharedFly);
-      sharedFly = null;
+      m.whenLoaded(() => {
+        airMap = addAircraftLayer(m.map, (id) => {
+          if (view === 'map') {
+            view = 'split';
+            applyView();
+          }
+          airLayer.select(id);
+        });
+        airMap.setVisible(settings.showAircraft);
+        if (airCtl) airMap.update(airCtl.getAircraft());
+      });
+      if (sharedFly) {
+        m.flyTo(sharedFly);
+        sharedFly = null;
+      }
+    } catch {
+      map = null; // no WebGL: camera-only
+      showMapUnavailable();
     }
     if (debugQuery) {
       debugPanel.classList.remove('hidden');
@@ -962,9 +994,23 @@ export function mountApp(root: HTMLElement): void {
       void refreshPois();
       dirty = true;
     });
-    geo.onError((e) =>
-      toast(e.code === e.PERMISSION_DENIED ? 'Location permission denied: Point cannot work without GPS' : `Location error: ${e.message}`, 'error', 8000),
-    );
+    let gpsWaitToasted = false;
+    geo.onError((e) => {
+      if (e.code === e.PERMISSION_DENIED) {
+        if (!geoDeniedShown) {
+          geoDeniedShown = true;
+          toast('Location permission denied: Point cannot work without GPS', 'error', 8000);
+        }
+        return;
+      }
+      if (e.code === e.TIMEOUT) {
+        if (pos || gpsWaitToasted) return;
+        gpsWaitToasted = true;
+        toast('Still looking for GPS…', 'warn');
+        return;
+      }
+      toast(`Location error: ${e.message}`, 'error', 8000);
+    });
     orientation.subscribe(() => (dirty = true));
     setInterval(() => void refreshPois(), 20_000);
 
@@ -979,7 +1025,7 @@ export function mountApp(root: HTMLElement): void {
     void openCamera();
     applySettings();
     setTimeout(() => {
-      if (orientation.state.source === 'none') enableDebugPanel(); // panel only: sliders set the pose when used
+      if (orientation.state.source === 'none' && !motionDenied) enableDebugPanel(); // panel only: sliders set the pose when used
     }, NO_SENSOR_TIMEOUT_MS);
     requestAnimationFrame(frame);
   }

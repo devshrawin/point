@@ -19,10 +19,11 @@ function feature(icon: SVGSVGElement, title: string, text: string): HTMLElement 
 
 export function buildStartScreen(onStart: () => void): HTMLElement {
   const warnings: HTMLElement[] = [];
-  if (!window.isSecureContext) {
+  const insecure = !window.isSecureContext;
+  if (insecure) {
     warnings.push(
       el('p', { class: 'warn', 'data-testid': 'warn-insecure', role: 'alert' },
-        '⚠ This page is not served over HTTPS. Camera, location and motion sensors are blocked by the browser. Open it via https:// (or localhost).'),
+        '⚠ This page is not served over HTTPS. Camera, location and motion sensors are blocked by the browser. HTTPS is required: open it via https:// (or localhost) to start.'),
     );
   }
   if (/firefox|fxios/i.test(navigator.userAgent)) {
@@ -44,7 +45,7 @@ export function buildStartScreen(onStart: () => void): HTMLElement {
         feature(ICON(I_MAP), 'Pin it', 'Lock targets, navigate to them, share or export.'),
         feature(ICON(I_PLANE), 'Look up too', 'Peaks, aircraft, sun and moon labelled in the camera.'),
       ),
-      el('button', { class: 'btn primary big', 'data-testid': 'start-button', onclick: onStart }, 'Start'),
+      el('button', { class: 'btn primary big', 'data-testid': 'start-button', onclick: onStart, ...(insecure ? { disabled: '', 'aria-disabled': 'true' } : {}) }, 'Start'),
       el('p', { class: 'fine notes' }, 'Needs camera, location and motion permission. Works best outdoors with a clear view.'),
       el('p', { class: 'fine notes' }, 'Everything is processed on your device. Only map, elevation and place queries go to public servers.'),
     ),

@@ -90,7 +90,7 @@ const IDENTIFY_MOCK = {
 };
 
 async function routeSynthetic(context, scenario, log) {
-  await context.route(/tile\.openstreetmap\.org|elevation-tiles-prod|overpass-api\.de|api\.adsb\.lol|proxy\.test/, (route) => {
+  await context.route(/tile\.openstreetmap\.org|elevation-tiles-prod|overpass-api\.de|api\.adsb\.lol|proxy\.test/, async (route) => {
     const url = route.request().url();
     log.push(url);
     if (url.includes('tile.openstreetmap.org')) return route.fulfill({ contentType: 'image/png', body: blankTile });
@@ -105,6 +105,7 @@ async function routeSynthetic(context, scenario, log) {
       const h = { ...cors, 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-expose-headers': 'Retry-After' };
       if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: h });
       identifyPosts.push(route.request().postData() ?? '');
+      if (identifyMode === 'delay') await new Promise((r) => setTimeout(r, 4000));
       if (identifyMode === 'rate-limit') {
         return route.fulfill({ status: 429, headers: { ...h, 'retry-after': '7' }, contentType: 'application/json', body: JSON.stringify({ error: 'rate limited' }) });
       }
@@ -544,6 +545,15 @@ try {
     await card.locator('.pt-id-error').waitFor();
     assert.match(await card.locator('.pt-id-error').innerText(), /Too many requests.*7 s/, 'friendly rate-limit message');
     await card.getByRole('button', { name: 'Close' }).click();
+    // Cancel during a delayed response returns to idle.
+    identifyMode = 'delay';
+    await btn.click();
+    const cancelBtn = card.locator('[data-testid="identify-cancel"]');
+    await cancelBtn.waitFor();
+    assert.equal(await cancelBtn.getAttribute('aria-label'), 'Cancel identification');
+    await cancelBtn.click();
+    assert.ok(await card.isHidden(), 'card hidden after cancel');
+    await page.waitForFunction(() => document.querySelector('[data-testid="identify-button"]').getAttribute('aria-busy') === 'false');
     identifyMode = 'ok';
     // Toggle off hides the button.
     await page.locator('[data-testid="more-button"]').click();
@@ -692,6 +702,32 @@ try {
     assert.deepEqual(real, [], `no page errors: ${real}`);
     await context.close();
     console.log('ok  a11y smoke scenario');
+  }
+
+  // Scenario 8: no WebGL -> map unavailable, camera-only, HUD still works.
+  {
+    const nogl = await playwright.chromium.launch({
+      executablePath: CHROMIUM,
+      args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--disable-webgl', '--disable-3d-apis'],
+    });
+    try {
+      const { context, page, errors } = await openApp(nogl, base, 'ridge');
+      await setRange(page, 'debug-heading', 90);
+      await setRange(page, 'debug-pitch', 0);
+      await page.waitForFunction(() => /^3\.\d+ km/.test(document.querySelector('[data-testid="hud-target"]').textContent), null, { timeout: 15000 });
+      assert.equal(await page.locator('.maplibregl-canvas').count(), 0, 'no map canvas');
+      await page.locator('[data-testid="view-toggle"]').click(); // camera -> split
+      const msg = page.locator('[data-testid="map-unavailable"]');
+      await msg.waitFor({ state: 'visible' });
+      assert.match(await msg.innerText(), /Map unavailable on this device/);
+      await page.screenshot({ path: `${SHOT_DIR}/e2e-nogl.png` });
+      const real = errors.filter((e) => !/Failed to load resource|WebGL|GPU stall/i.test(e));
+      assert.deepEqual(real, [], `no page errors: ${real}`);
+      await context.close();
+    } finally {
+      await nogl.close();
+    }
+    console.log('ok  no-WebGL scenario');
   }
 
   console.log('e2e passed; screenshot:', SHOT);

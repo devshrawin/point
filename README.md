@@ -82,6 +82,7 @@ Free ADS-B feeds send no CORS headers, so the browser needs a tiny forwarder. Se
 - **Safari privacy mode / canvas noise**: Safari's fingerprinting protection can add noise to canvas reads. Terrarium elevation is decoded from tile pixels, so elevations can be slightly off or fail there; disable the protection for this site if distances look wrong.
 - Terrain resolution is 20 to 40 m, so cliffs and small features are smoothed; trees and buildings are not in the DEM unless the buildings option is on. Distances are less reliable at shallow angles toward a nearby ridge.
 - Needs a network connection for tiles, elevation and Overpass. Failures show as toasts.
+- **POI line of sight** only uses cached terrain tiles, so distant POIs behind ridges may still be shown.
 - Not verified on real devices in development; sensor code was tested through unit tests of the math and the debug sliders.
 
 ## Privacy
