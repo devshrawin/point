@@ -109,6 +109,23 @@ export const airplanesLive: Provider = {
   parse: parseReadsb,
 };
 
+/**
+ * CORS proxy (see proxy/worker.js): GET `${base}/?lat=&lon=&nm=`. The upstream may be adsb.lol (`ac`)
+ * or adsb.fi (`aircraft`); parseReadsb accepts both keys.
+ */
+export function proxyProvider(baseUrl: string): Provider {
+  const base = baseUrl.trim().replace(/\/+$/, '');
+  return {
+    id: 'proxy',
+    name: 'adsb.lol / adsb.fi via proxy',
+    buildUrl(lat, lon, radiusKm) {
+      const nm = Math.min(100, Math.max(1, Math.round(radiusKm * KM_TO_NM)));
+      return `${base}/?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&nm=${nm}`;
+    },
+    parse: parseReadsb,
+  };
+}
+
 export const openSky: Provider = {
   id: 'opensky',
   name: 'OpenSky Network',

@@ -31,6 +31,8 @@ type PermissionedDOE = typeof DeviceOrientationEvent & { requestPermission?: () 
 const DEFAULT_ACCURACY = 15;
 const HEADING_K = 0.15;
 const PITCH_K = 0.25;
+/** Beyond this |pitch| the heading is frozen (gimbal-lock region). */
+const HOLD_PITCH_DEG = 80;
 const CALIBRATION_FLAG_MS = 15_000;
 
 export class OrientationSensor {
@@ -70,6 +72,9 @@ export class OrientationSensor {
 
   stop(): void {
     this.started = false;
+    this.sawAbsolute = false;
+    if (this.calibrationTimer) clearTimeout(this.calibrationTimer);
+    this.calibrationTimer = null;
     window.removeEventListener('deviceorientationabsolute', this.onAbsolute as EventListener);
     window.removeEventListener('deviceorientation', this.onRelative as EventListener);
     window.removeEventListener('compassneedscalibration', this.onCalibration);
@@ -165,8 +170,17 @@ export class OrientationSensor {
       // iOS: the compass heading is of the device's top edge when flat and of the back
       // camera when upright, which is what we want; pitch still comes from beta/gamma.
       const acc = e.webkitCompassAccuracy;
-      this.accuracy = typeof acc === 'number' && acc >= 0 ? acc : DEFAULT_ACCURACY;
-      this.magHeading = circularLowPass(this.magHeading, e.webkitCompassHeading, HEADING_K);
+      if (typeof acc === 'number' && acc < 0) {
+        // Negative accuracy means the compass is uncalibrated.
+        this.accuracy = 45;
+        this.needsCalibration = true;
+      } else {
+        this.accuracy = typeof acc === 'number' ? acc : DEFAULT_ACCURACY;
+        if (typeof acc === 'number') this.needsCalibration = false;
+      }
+      const p = cameraPose(e.alpha ?? 0, e.beta, e.gamma);
+      // Straight up/down the compass heading of the camera is ill-defined: hold the last one.
+      if (Math.abs(p.pitch) <= HOLD_PITCH_DEG) this.magHeading = circularLowPass(this.magHeading, e.webkitCompassHeading, HEADING_K);
       this.source = 'ios';
       this.updatePitchRoll(e.alpha ?? 0, e.beta, e.gamma);
       this.emit();
@@ -185,7 +199,7 @@ export class OrientationSensor {
 
   private consume(alpha: number, beta: number, gamma: number, source: OrientationSource): void {
     const pose = cameraPose(alpha, beta, gamma);
-    this.magHeading = circularLowPass(this.magHeading, pose.heading, HEADING_K);
+    if (Math.abs(pose.pitch) <= HOLD_PITCH_DEG) this.magHeading = circularLowPass(this.magHeading, pose.heading, HEADING_K);
     this.pitch = lowPass(this.pitch, pose.pitch, PITCH_K);
     this.roll = lowPass(this.roll, pose.roll, PITCH_K);
     this.source = source;

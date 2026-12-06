@@ -1,18 +1,39 @@
 import { BuildingStore } from '../geo/buildings';
 import { TargetEstimator } from '../geo/estimator';
-import { destination, haversine, type LatLon } from '../geo/math';
+import { angleDiff, bearingTo, destination, haversine, type LatLon } from '../geo/math';
 import type { TargetEstimate } from '../geo/raycast';
 import { Terrain } from '../geo/terrain';
+import {
+  addAircraftLayer,
+  createAircraftController,
+  createAircraftLayer,
+  DEFAULT_PROVIDERS,
+  proxyProvider,
+  type AircraftController,
+  type AircraftMapLayer,
+} from '../features/aircraft';
+import { checkVisibility, createArLayer, createPoiService, poiPriority, type Poi } from '../features/ar';
+import { createHeightPanel, createSkyLayer, type UiPose } from '../features/sky';
+import {
+  createNavArrow,
+  createTriangulatePanel,
+  decodeShare,
+  navInfo,
+  pinsToGeoJSON,
+  pinsToKML,
+  shareTarget,
+  type NavArrow,
+} from '../features/triangulate';
 import { PointMap } from '../map/map';
 import { loadLocks, saveLocks, type LockedPin } from '../state/locks';
 import { loadSettings, saveSettings, type Settings } from '../state/settings';
 import { startCamera } from '../sensors/camera';
 import { GeoSensor, type Position } from '../sensors/geo';
-import { OrientationSensor } from '../sensors/orientation';
+import { OrientationSensor, type OrientationState } from '../sensors/orientation';
 import { buildDebugPanel } from './debug';
 import { el, formatDistance } from './dom';
-import { Hud } from './hud';
-import { LocksSheet, SettingsSheet } from './sheets';
+import { Hud, type PoiTarget, type UiTarget } from './hud';
+import { LocksSheet, MoreSheet, SettingsSheet } from './sheets';
 import { buildStartScreen } from './start';
 import { toast } from './toast';
 
@@ -21,9 +42,23 @@ const VIEWS: View[] = ['split', 'map', 'camera'];
 const VIEW_LABEL: Record<View, string> = { split: 'Split', map: 'Map', camera: 'Camera' };
 const NO_SENSOR_TIMEOUT_MS = 2000;
 const MAP_UPDATE_MS = 200;
+/** Layers are refreshed at least this often even without sensor events (aircraft dead reckoning, sun). */
+const LAYER_MS = 100;
+const POI_REFRESH_M = 1000;
+/** Max heading change between the raycast input and the live heading for a Lock to be accepted. */
+const LOCK_MAX_STALE_DEG = 1.5;
 
 /** Manual distance slider: 0..1000 maps logarithmically to 10 m..50 km. */
 const sliderToDist = (v: number): number => 10 * 5000 ** (v / 1000);
+
+interface Pose {
+  heading: number;
+  pitch: number;
+  roll: number;
+  headingUnreliable: boolean;
+}
+
+const ZERO_POSE: Pose & { lat: number; lon: number; eyeElev: number } = { lat: 0, lon: 0, eyeElev: 0, heading: 0, pitch: 0, roll: 0, headingUnreliable: false };
 
 export function mountApp(root: HTMLElement): void {
   const settings: Settings = loadSettings();
@@ -33,51 +68,74 @@ export function mountApp(root: HTMLElement): void {
   const terrain = new Terrain();
   const buildings = new BuildingStore();
 
-  let debug = new URLSearchParams(location.search).get('debug') === '1';
+  const debugQuery = new URLSearchParams(location.search).get('debug') === '1';
+  let debug = debugQuery;
   let view: View = 'split';
   let mode: 'auto' | 'manual' = 'auto';
   let manualDist = 1000;
   let autoResult: TargetEstimate | null = null;
+  let poiTarget: Poi | null = null;
+  let pendingLock = false;
   let pos: Position | null = null;
   let map: PointMap | null = null;
   let declAt: LatLon | null = null;
   let dirty = true;
   let lastMapUpdate = 0;
+  let lastLayer = 0;
+  let started = false;
+  let stream: MediaStream | null = null;
+  let camW = 0;
+  let camH = 0;
+  let groundElev: number | null = null;
+  let groundAt: LatLon | null = null;
+  let groundBusy = false;
+  let sharedFly: LatLon | null = null;
 
-  const applySettings = () => {
-    orientation.settings = { useDeclination: settings.useDeclination, headingOffset: settings.headingOffset };
-    hud.fov = settings.fov;
-    saveSettings(settings);
-    estimator.invalidate();
-    dirty = true;
-  };
+  const orientationSettings = () => ({ useDeclination: settings.useDeclination, headingOffset: settings.headingOffset });
 
+  // ---- core services ----
   const estimator = new TargetEstimator(
     { terrain, buildings, onWarning: (m) => toast(m, 'warn') },
     (r) => {
       autoResult = r;
       dirty = true;
+      if (pendingLock) lock();
     },
-    (e) => toast(`Elevation lookup failed: ${e.message}`, 'error'),
+    (e) => {
+      autoResult = null; // never show or lock a stale target after a failed lookup
+      dirty = true;
+      toast(`Elevation lookup failed: ${e.message}`, 'error');
+    },
   );
 
   const hud = new Hud();
   hud.fov = settings.fov;
-  orientation.settings = { useDeclination: settings.useDeclination, headingOffset: settings.headingOffset };
+  orientation.settings = orientationSettings();
 
   // ---- DOM ----
   const video = el('video', { class: 'camera', playsinline: true, muted: true, autoplay: true, 'data-testid': 'camera' });
   video.muted = true;
-  const cameraPane = el('div', { class: 'pane pane-camera' }, video, hud.root);
+  const cameraPane = el('div', { class: 'pane pane-camera' }, video);
+  // Layer stack over the video (lowest first): sky, AR POIs, aircraft, HUD.
+  const sky = createSkyLayer(cameraPane);
+  const ar = createArLayer(cameraPane, { filter: (p) => !hidden.has(p.id) });
+  const airLayer = createAircraftLayer(cameraPane);
+  cameraPane.append(hud.root);
+
+  const navCard = el('div', { class: 'nav-card hidden', 'data-testid': 'nav-card' });
+  const measureWrap = el('div', { class: 'measure-wrap hidden', 'data-testid': 'measure-wrap' });
+  cameraPane.append(navCard, measureWrap);
+
   const mapEl = el('div', { class: 'map', 'data-testid': 'map' });
   const recenter = el('button', { class: 'btn recenter hidden', 'data-testid': 'recenter', onclick: () => map?.recenter() }, '⌖ Recenter');
-  const mapPane = el('div', { class: 'pane pane-map' }, mapEl, recenter);
+  const airAttrib = el('div', { class: 'air-attrib hidden', 'data-testid': 'air-attrib' }, 'Aircraft data: ', el('a', { href: 'https://adsb.lol', target: '_blank', rel: 'noopener noreferrer' }, 'adsb.lol (ODbL)'), ' / adsb.fi');
+  const mapPane = el('div', { class: 'pane pane-map' }, mapEl, recenter, airAttrib);
 
-  const lockBtn = el('button', { class: 'btn primary', 'data-testid': 'lock-button', onclick: lock }, '📍 Lock');
+  const lockBtn = el('button', { class: 'btn primary', 'data-testid': 'lock-button', onclick: () => lock() }, '📍 Lock');
   const modeBtn = el('button', { class: 'btn', 'data-testid': 'mode-toggle', onclick: toggleMode }, 'Auto');
   const locksBtn = el('button', { class: 'btn', 'data-testid': 'locks-button', onclick: () => locksSheet.show() }, 'Pins ', el('span', { class: 'badge', 'data-testid': 'locks-count', text: String(locks.length) }));
   const viewBtn = el('button', { class: 'btn', 'data-testid': 'view-toggle', onclick: cycleView }, VIEW_LABEL.split);
-  const settingsBtn = el('button', { class: 'btn', 'data-testid': 'settings-button', 'aria-label': 'Settings', onclick: () => settingsSheet.show() }, '⚙');
+  const moreBtn = el('button', { class: 'btn', 'data-testid': 'more-button', 'aria-label': 'More', onclick: () => moreSheet.show() }, '⋯');
 
   const manualOut = el('output', { 'data-testid': 'manual-out', text: formatDistance(manualDist) });
   const manualInput = el('input', { type: 'range', min: 0, max: 1000, step: 1, value: Math.round((1000 * Math.log(manualDist / 10)) / Math.log(5000)), 'data-testid': 'manual-slider' });
@@ -88,42 +146,233 @@ export function mountApp(root: HTMLElement): void {
   });
   const manualRow = el('label', { class: 'row manual hidden' }, el('span', {}, 'Distance'), manualInput, manualOut);
 
-  const debugPanel = buildDebugPanel((heading, pitch) => {
-    orientation.setManual({ heading, pitch });
+  const debugUi = buildDebugPanel((heading, pitch) => {
+    orientation.setManual({ heading, pitch }); // only when the user moves a slider
     dirty = true;
   });
+  const debugPanel = debugUi.root;
   debugPanel.classList.add('hidden');
 
-  const toolbar = el('div', { class: 'toolbar' }, el('div', { class: 'toolbar-row' }, lockBtn, modeBtn, locksBtn, viewBtn, settingsBtn), manualRow, debugPanel);
+  const toolbar = el('div', { class: 'toolbar' }, el('div', { class: 'toolbar-row' }, lockBtn, modeBtn, locksBtn, viewBtn, moreBtn), manualRow, debugPanel);
 
-  const settingsSheet = new SettingsSheet(settings, () => orientation.getDeclination(), (s) => {
-    Object.assign(settings, s);
-    applySettings();
-  });
-  const locksSheet = new LocksSheet(
-    () => locks,
-    (id) => {
+  const rotateOverlay = el('div', { class: 'rotate-overlay hidden', 'data-testid': 'rotate-overlay' }, el('div', {}, el('div', { class: 'rotate-icon' }, '⟳'), el('p', {}, 'Rotate your phone to portrait. Point works upright only.')));
+
+  // ---- sheets ----
+  const settingsSheet = new SettingsSheet(
+    settings,
+    () => orientation.getDeclination(),
+    (s) => {
+      Object.assign(settings, s);
+      applySettings();
+    },
+    { getSunPose },
+  );
+  const locksSheet = new LocksSheet(() => locks, {
+    onDelete(id) {
       locks = locks.filter((l) => l.id !== id);
+      if (navPin?.id === id) stopNav();
       persistLocks();
       locksSheet.render();
     },
-    (l) => {
+    onShow(l) {
       view = view === 'camera' ? 'split' : view;
       applyView();
       map?.flyTo(l);
     },
-    () => {
+    onNavigate: startNav,
+    onShare(l) {
+      void shareTarget({ kind: 'point', lat: l.lat, lon: l.lon, name: l.name }).then((r) => {
+        if (r.method === 'clipboard' && r.ok) toast('Link copied to clipboard');
+        else if (r.method === 'none') toast(`Share link: ${r.url}`, 'info', 10000);
+      });
+    },
+    onExport(kind) {
+      const pins = locks.map((l) => (l.method === 'shared' ? { ...l, distance: undefined, bearing: undefined } : l));
+      if (kind === 'geojson') download('point-pins.geojson', 'application/geo+json', JSON.stringify(pinsToGeoJSON(pins), null, 2));
+      else download('point-pins.kml', 'application/vnd.google-earth.kml+xml', pinsToKML(pins));
+    },
+    onClear() {
       locks = [];
+      stopNav();
       persistLocks();
       locksSheet.render();
     },
+  });
+  const moreSheet = new MoreSheet(
+    () => settingsSheet.show(),
+    () => openTri(),
+    () => toggleMeasure(),
+  );
+
+  // ---- feature panels ----
+  const tri = createTriangulatePanel(root, {
+    getPose: () => {
+      const cp = correctedPose(orientation.state);
+      return pos && cp ? { lat: pos.lat, lon: pos.lon, accuracy: pos.accuracy, heading: cp.heading, pitch: cp.pitch } : null;
+    },
+    onSavePin(p) {
+      locks.push({
+        id: newId(),
+        ts: Date.now(),
+        lat: p.lat,
+        lon: p.lon,
+        elevation: null,
+        distance: p.distance,
+        bearing: p.bearing,
+        method: 'triangulate',
+        name: `Triangulated ±${Math.round(p.errorM)} m`,
+      });
+      persistLocks();
+      tri.close();
+      toast(`Saved triangulated pin at ${formatDistance(p.distance)}`);
+    },
+    onShowOnMap(fc) {
+      if (view === 'camera') {
+        view = 'split';
+        applyView();
+      }
+      map?.showTri(fc as unknown as GeoJSON.FeatureCollection);
+      tri.close();
+    },
+  });
+  tri.session.subscribe((s) => {
+    if (s.phase !== 'result') map?.clearTri();
+  });
+
+  const heightPanel = createHeightPanel(measureWrap, {
+    getPose: () => ({ pitch: correctedPose(orientation.state)?.pitch ?? 0 }),
+    getDistance: () => {
+      const t = currentTarget();
+      return t && t.method !== 'none' ? t.distance : null;
+    },
+  });
+  measureWrap.prepend(el('button', { class: 'btn measure-close', 'aria-label': 'Close measure', 'data-testid': 'measure-close', onclick: () => toggleMeasure(false) }, '✕'));
+  void heightPanel;
+
+  let navPin: LockedPin | null = null;
+  let navArrow: NavArrow | null = null;
+
+  // POI lock/clear buttons live in the HUD readout.
+  hud.actions.append(
+    el('button', { class: 'btn small primary', 'data-testid': 'poi-lock', onclick: () => lock() }, '📍 Lock as pin'),
+    el('button', { class: 'btn small', 'data-testid': 'poi-clear', onclick: () => clearPoi() }, '✕ Clear target'),
   );
 
   const main = el('main', { class: 'main view-split hidden', 'data-testid': 'main' }, cameraPane, toolbar, mapPane);
   const start = buildStartScreen(() => void onStart());
-  root.append(start, main, settingsSheet.root, locksSheet.root);
+  root.append(start, main, settingsSheet.root, locksSheet.root, moreSheet.root, rotateOverlay);
+
+  // ---- POIs ----
+  const poiService = createPoiService({ elevationAt: (la, lo) => terrain.getElevation(la, lo, 12) });
+  let pois: Poi[] = [];
+  const hidden = new Set<string>();
+  let poiAt: LatLon | null = null;
+  let poiBusy = false;
+  let poiNextTry = 0;
+  ar.setOnSelect((poi) => {
+    poiTarget = poi;
+    pendingLock = false;
+    toast(`Target: ${poi.name}`);
+    dirty = true;
+  });
+
+  async function refreshPois(force = false): Promise<void> {
+    if (!settings.showPois || !pos || poiBusy || Date.now() < poiNextTry) return;
+    if (!force && poiAt && haversine(poiAt, pos) < POI_REFRESH_M) return;
+    poiBusy = true;
+    const at = { lat: pos.lat, lon: pos.lon };
+    try {
+      const list = await poiService.getPois(at.lat, at.lon);
+      if (list.length === 0) poiNextTry = Date.now() + 35_000; // rate limited / offline: retry later
+      else {
+        poiAt = at;
+        pois = list;
+        await computeVisibility();
+      }
+      dirty = true;
+    } catch {
+      poiNextTry = Date.now() + 35_000;
+    } finally {
+      poiBusy = false;
+    }
+  }
+
+  async function computeVisibility(): Promise<void> {
+    if (!pos) return;
+    const here = { lat: pos.lat, lon: pos.lon };
+    const eye = { ...here, elev: eyeElev() };
+    const cands = pois.map((p) => ({
+      id: p.id,
+      lat: p.lat,
+      lon: p.lon,
+      elev: (p.elev ?? 0) + (p.heightAboveGround ?? 0),
+      priority: poiPriority(p.kind, haversine(here, p), p.elev),
+    }));
+    const res = await checkVisibility(eye, cands, (la, lo) => terrain.sample(la, lo, 12));
+    hidden.clear();
+    for (const [id, r] of res) if (!r.visible) hidden.add(id);
+  }
+
+  // ---- aircraft ----
+  let airCtl: AircraftController | null = null;
+  let airProxy = '';
+  let airMap: AircraftMapLayer | null = null;
+  let airErrorShown = false;
+
+  function applyAircraft(): void {
+    const on = settings.showAircraft;
+    airAttrib.classList.toggle('hidden', !on);
+    if (on) {
+      if (airCtl && airProxy !== settings.aircraftProxy) {
+        airCtl.stop();
+        airCtl = null;
+      }
+      if (!airCtl) {
+        airProxy = settings.aircraftProxy;
+        airErrorShown = false;
+        airCtl = createAircraftController({
+          getObserver: () => (pos ? { lat: pos.lat, lon: pos.lon, eyeElev: eyeElev() } : null),
+          providers: airProxy ? [proxyProvider(airProxy), ...DEFAULT_PROVIDERS] : DEFAULT_PROVIDERS,
+        });
+        airCtl.onUpdate((u) => {
+          airErrorShown = false;
+          airLayer.setData(u.aircraft);
+          airMap?.update(u.aircraft);
+          dirty = true;
+        });
+        airCtl.onError((e) => {
+          if (airErrorShown) return;
+          airErrorShown = true;
+          if (e instanceof TypeError || (e instanceof Error && /fetch|network|cors/i.test(e.message))) {
+            toast(`Aircraft data unavailable from browser (CORS).${airProxy ? '' : ' Aircraft needs a proxy: see proxy/README.md'}`, 'warn', 8000);
+          } else toast(`Aircraft data unavailable: ${e instanceof Error ? e.message : String(e)}`, 'warn');
+        });
+      }
+      airCtl.start();
+    } else {
+      airCtl?.stop();
+      airLayer.setData([]);
+      airLayer.select(null);
+      airMap?.update([]);
+    }
+    airMap?.setVisible(on);
+  }
+  airLayer.setOnSelect(() => (dirty = true));
 
   // ---- actions ----
+  function applySettings(): void {
+    orientation.settings = orientationSettings();
+    hud.fov = settings.fov;
+    saveSettings(settings);
+    estimator.invalidate();
+    sky.setVisible(settings.showSky);
+    if (!settings.showPois) ar.update(lastPose ?? ZERO_POSE, { hfovDeg: settings.fov, width: camW, height: camH }, []);
+    else void refreshPois(true);
+    applyAircraft();
+    dirty = true;
+  }
+  let lastPose: (Pose & { lat: number; lon: number; eyeElev: number }) | null = null;
+
   function applyView(): void {
     main.classList.remove(...VIEWS.map((v) => `view-${v}`));
     main.classList.add(`view-${view}`);
@@ -136,46 +385,172 @@ export function mountApp(root: HTMLElement): void {
     applyView();
   }
   function toggleMode(): void {
+    poiTarget = null;
+    pendingLock = false;
     mode = mode === 'auto' ? 'manual' : 'auto';
     modeBtn.textContent = mode === 'auto' ? 'Auto' : 'Manual';
     manualRow.classList.toggle('hidden', mode === 'auto');
     dirty = true;
+  }
+  function clearPoi(): void {
+    poiTarget = null;
+    dirty = true;
+  }
+  function toggleMeasure(on = measureWrap.classList.contains('hidden')): void {
+    measureWrap.classList.toggle('hidden', !on);
+    if (on && view === 'map') {
+      view = 'split';
+      applyView();
+    }
+  }
+  function openTri(): void {
+    if (view === 'map') {
+      view = 'split';
+      applyView();
+    }
+    if (tri.session.getSnapshot().phase === 'idle') {
+      const t = currentTarget();
+      const d = t && t.method !== 'none' ? t.distance : 0;
+      tri.session.start(d >= 100 ? { expectedDistance: Math.min(d, 50_000) } : undefined);
+    }
+    tri.open();
+  }
+  function startNav(l: LockedPin): void {
+    navPin = l;
+    navArrow?.destroy();
+    navCard.replaceChildren();
+    navArrow = createNavArrow(navCard);
+    navCard.append(el('span', { class: 'fine nav-name', 'data-testid': 'nav-name' }, l.name ?? 'Pin'), el('button', { class: 'btn small', 'aria-label': 'Stop navigation', 'data-testid': 'nav-stop', onclick: stopNav }, '✕'));
+    navCard.classList.remove('hidden');
+    if (view === 'map') {
+      view = 'split';
+      applyView();
+    }
+    dirty = true;
+  }
+  function stopNav(): void {
+    navPin = null;
+    navArrow?.destroy();
+    navArrow = null;
+    navCard.replaceChildren();
+    navCard.classList.add('hidden');
   }
   function persistLocks(): void {
     saveLocks(locks);
     locksBtn.querySelector('.badge')!.textContent = String(locks.length);
     map?.setLocks(locks);
   }
+  function newId(): string {
+    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  }
+  function download(name: string, mime: string, text: string): void {
+    const url = URL.createObjectURL(new Blob([text], { type: mime }));
+    const a = el('a', { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
   function lock(): void {
     const t = currentTarget();
     const o = orientation.state;
-    if (!t || t.method === 'none' || !pos || o.heading === null) {
+    const cp = correctedPose(o);
+    const isPoi = t?.method === 'poi';
+    if (!t || t.method === 'none' || !pos || (!isPoi && !cp)) {
       toast('Nothing to lock: aim at the ground, a building or a hill', 'warn');
       return;
     }
+    let bearing: number;
+    if (t.method === 'poi') bearing = bearingTo(pos, t);
+    else {
+      const input = (t as TargetEstimate & { input?: { bearing: number } }).input;
+      bearing = input ? input.bearing : cp!.heading;
+      if (t.method === 'terrain' || t.method === 'building') {
+        if (input && Math.abs(angleDiff(input.bearing, cp!.heading)) > LOCK_MAX_STALE_DEG) {
+          // The cached result belongs to an older aim: wait for the next one.
+          if (!pendingLock) toast('Hold steady…', 'info', 1500);
+          pendingLock = true;
+          dirty = true;
+          return;
+        }
+      }
+    }
+    pendingLock = false;
     locks.push({
-      id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+      id: newId(),
       ts: Date.now(),
       lat: t.lat,
       lon: t.lon,
       elevation: t.method === 'manual' ? null : t.elevation,
       distance: t.distance,
-      bearing: o.heading,
+      bearing,
       method: t.method,
+      ...(t.method === 'poi' ? { name: t.name } : {}),
     });
     persistLocks();
     toast(`Locked pin at ${formatDistance(t.distance)}`);
   }
-  function enableDebug(): void {
+  function enableDebugPanel(): void {
     if (!debug) toast('No compass detected: debug controls enabled', 'warn');
     debug = true;
     debugPanel.classList.remove('hidden');
-    if (orientation.state.source === 'none') orientation.setManual({ heading: 0, pitch: 0 });
     dirty = true;
   }
 
-  /** Target for display: manual distance is computed instantly; auto uses the async raycast. */
-  function currentTarget(): TargetEstimate | null {
+  /** Corrected pose: heading offset + declination are already in OrientationSensor, pitch offset added here. */
+  function correctedPose(o: OrientationState): Pose | null {
+    if (o.heading === null || o.pitch === null) return null;
+    const pitch = o.pitch + (o.source === 'manual' ? 0 : settings.pitchOffset);
+    return { heading: o.heading, pitch, roll: o.roll ?? 0, headingUnreliable: Math.abs(pitch) > 80 };
+  }
+
+  /** RAW heading/pitch (without the user's calibration offsets) for sun calibration. */
+  function getSunPose(): UiPose {
+    const o = orientation.state;
+    if (!pos || o.heading === null || o.pitch === null) return { heading: NaN, pitch: NaN, roll: 0, headingUnreliable: false, lat: 0, lon: 0 };
+    const manual = o.source === 'manual';
+    return {
+      heading: manual ? o.heading : o.heading - settings.headingOffset,
+      pitch: o.pitch,
+      roll: o.roll ?? 0,
+      headingUnreliable: Math.abs(o.pitch) > 80,
+      lat: pos.lat,
+      lon: pos.lon,
+    };
+  }
+
+  const eyeElev = (): number => (groundElev ?? pos?.altitude ?? 0) + settings.eyeHeight;
+
+  function updateGround(p: Position): void {
+    if (groundBusy || (groundAt && haversine(groundAt, p) < 25)) return;
+    groundBusy = true;
+    const at = { lat: p.lat, lon: p.lon };
+    terrain
+      .getElevation(p.lat, p.lon, 12)
+      .then((v) => {
+        groundElev = v;
+        groundAt = at;
+        dirty = true;
+      })
+      .catch(() => undefined)
+      .finally(() => (groundBusy = false));
+  }
+
+  /** Target for display: POI > manual distance (instant) > async raycast. */
+  function currentTarget(): UiTarget | null {
+    if (pos && poiTarget) {
+      const t: PoiTarget = {
+        method: 'poi',
+        distance: haversine(pos, poiTarget),
+        lat: poiTarget.lat,
+        lon: poiTarget.lon,
+        elevation: poiTarget.elev ?? 0,
+        name: poiTarget.name,
+        uncertainty: null,
+      };
+      return t;
+    }
     const o = orientation.state;
     if (!pos || o.heading === null) return null;
     if (mode === 'manual') {
@@ -187,12 +562,73 @@ export function mountApp(root: HTMLElement): void {
         lon: p.lon,
         elevation: 0,
         uncertainty: null,
+        input: { lat: pos.lat, lon: pos.lon, eyeHeight: settings.eyeHeight, bearing: o.heading, pitch: o.pitch ?? 0 },
       };
     }
     return autoResult;
   }
 
+  // ---- share links ----
+  function loadShare(): void {
+    const d = decodeShare(location.hash);
+    if (!d) return;
+    let p: LatLon;
+    let name: string;
+    if (d.kind === 'point') {
+      p = { lat: d.lat, lon: d.lon };
+      name = d.name ?? 'Shared point';
+    } else {
+      p = destination({ lat: d.lat, lon: d.lon }, d.bearing, d.dist);
+      name = 'Shared sighting';
+    }
+    const id = `shared-${p.lat.toFixed(5)},${p.lon.toFixed(5)}`;
+    if (!locks.some((l) => l.id === id)) {
+      locks.push({ id, ts: Date.now(), lat: p.lat, lon: p.lon, elevation: null, distance: 0, bearing: 0, method: 'shared', name });
+      persistLocks();
+    }
+    toast(`Shared point loaded: ${name}`);
+    sharedFly = p;
+    if (map) {
+      map.flyTo(p);
+      sharedFly = null;
+    }
+  }
+  window.addEventListener('hashchange', loadShare);
+  loadShare();
+
+  // ---- lifecycle ----
+  function checkOrientationOverlay(): void {
+    const a = screen.orientation?.angle ?? 0;
+    rotateOverlay.classList.toggle('hidden', !(a === 90 || a === 270));
+  }
+  screen.orientation?.addEventListener?.('change', checkOrientationOverlay);
+  window.addEventListener('orientationchange', checkOrientationOverlay);
+  checkOrientationOverlay();
+
+  async function openCamera(): Promise<void> {
+    try {
+      stream = await startCamera(video);
+    } catch (e) {
+      toast((e as Error).message, 'error', 8000);
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!started) return;
+    if (document.hidden) {
+      stream?.getTracks().forEach((t) => t.stop());
+      geo.stop();
+    } else {
+      geo.start();
+      if (!stream || stream.getTracks().every((t) => t.readyState === 'ended')) void openCamera();
+      dirty = true;
+    }
+  });
+
   async function onStart(): Promise<void> {
+    if (started) return; // double-tap guard
+    started = true;
+    start.querySelector('button')?.setAttribute('disabled', '');
     // Permission request must run inside the click handler's gesture, before any other await.
     const perm = await orientation.requestPermission();
     if (perm === 'denied' && !debug) toast('Motion & orientation permission denied. Reload and allow it, or use debug mode (?debug=1).', 'error', 8000);
@@ -212,46 +648,100 @@ export function mountApp(root: HTMLElement): void {
         toast('Debug position set');
       }
     });
-    if (debug) enableDebug();
+    map.whenLoaded(() => {
+      airMap = addAircraftLayer(map!.map, (id) => {
+        if (view === 'map') {
+          view = 'split';
+          applyView();
+        }
+        airLayer.select(id);
+      });
+      airMap.setVisible(settings.showAircraft);
+      if (airCtl) airMap.update(airCtl.getAircraft());
+    });
+    if (sharedFly) {
+      map.flyTo(sharedFly);
+      sharedFly = null;
+    }
+    if (debugQuery) {
+      debugPanel.classList.remove('hidden');
+      orientation.setManual({ heading: 0, pitch: 0 }); // explicit debug mode: sliders drive the pose
+    }
 
     geo.onPosition((p) => {
       pos = p;
+      debugUi.setPos(p.lat, p.lon);
       if (!declAt || haversine(declAt, p) > 5000) {
         declAt = { lat: p.lat, lon: p.lon };
         orientation.setLocation(p.lat, p.lon);
       }
+      updateGround(p);
+      void refreshPois();
       dirty = true;
     });
     geo.onError((e) =>
       toast(e.code === e.PERMISSION_DENIED ? 'Location permission denied: Point cannot work without GPS' : `Location error: ${e.message}`, 'error', 8000),
     );
     orientation.subscribe(() => (dirty = true));
+    setInterval(() => void refreshPois(), 20_000);
 
-    startCamera(video).catch((e: Error) => toast(e.message, 'error', 8000));
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0].contentRect;
+      camW = r.width;
+      camH = r.height;
+      dirty = true;
+    });
+    ro.observe(cameraPane);
+
+    void openCamera();
+    applySettings();
     setTimeout(() => {
-      if (orientation.state.source === 'none') enableDebug();
+      if (orientation.state.source === 'none') enableDebugPanel(); // panel only: sliders set the pose when used
     }, NO_SENSOR_TIMEOUT_MS);
     requestAnimationFrame(frame);
   }
 
+  function updateLayers(cp: Pose | null, now: number): void {
+    lastLayer = now;
+    if (!pos) return;
+    if (navPin && navArrow && cp) navArrow.update(navInfo(pos, cp.heading, navPin));
+    if (!cp || camW < 2 || camH < 2) return;
+    const cam = { hfovDeg: settings.fov, width: camW, height: camH };
+    const e = eyeElev();
+    const pose = { lat: pos.lat, lon: pos.lon, eyeElev: e, ...cp };
+    lastPose = pose;
+    if (settings.showSky) sky.update(pose, cam, new Date());
+    ar.update(pose, cam, settings.showPois ? pois : []);
+    if (settings.showAircraft) {
+      airLayer.setObserver({ lat: pos.lat, lon: pos.lon, eyeElev: e });
+      airLayer.update(cp, cam);
+    }
+  }
+
   function frame(now: number): void {
     requestAnimationFrame(frame);
-    if (!dirty) return;
+    const due = now - lastLayer >= LAYER_MS;
+    if (!dirty && !due) return;
+    const wasDirty = dirty;
     dirty = false;
     const o = orientation.state;
-    if (pos && o.heading !== null && o.pitch !== null) {
+    const cp = correctedPose(o);
+    updateLayers(cp, now);
+    if (!wasDirty) return;
+    if (pos && cp) {
       estimator.update({
         lat: pos.lat,
         lon: pos.lon,
         eyeHeight: settings.eyeHeight,
-        bearing: o.heading,
-        pitch: o.pitch,
+        bearing: cp.heading,
+        pitch: cp.pitch,
         accuracyDeg: o.accuracyDeg,
         useBuildings: settings.buildings,
       });
     }
     const t = currentTarget();
-    hud.update(o, t, pos !== null);
+    hud.update(cp ? { ...o, pitch: cp.pitch } : o, t, pos !== null);
+    hud.actions.classList.toggle('hidden', !poiTarget);
     if (map && pos && now - lastMapUpdate >= MAP_UPDATE_MS) {
       lastMapUpdate = now;
       const u = t?.uncertainty;

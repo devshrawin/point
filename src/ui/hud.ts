@@ -58,6 +58,8 @@ export class Hud {
     this.target.dataset.method = t?.method ?? 'waiting';
     const warn = o.needsCalibration
       ? 'Compass needs calibration: wave your phone in a figure-8'
+      : o.pitch !== null && Math.abs(o.pitch) > 80
+        ? `Heading frozen: aim ${o.pitch > 0 ? 'lower' : 'higher'} (phone is nearly vertical)`
       : o.accuracyDeg > 20 && o.source !== 'manual'
         ? `Low compass accuracy (±${Math.round(o.accuracyDeg)}°): wave your phone in a figure-8`
         : '';

@@ -17,7 +17,8 @@ try {
 const { createServer } = await import('vite');
 
 const CHROMIUM = process.env.CHROMIUM_PATH ?? '/opt/pw-browsers/chromium';
-const SHOT = '/tmp/claude-0/s/561237625876/scratchpad/e2e-main.png';
+const SHOT_DIR = '/tmp/claude-0/s/561237625876/scratchpad';
+const SHOT = `${SHOT_DIR}/e2e-main.png`;
 const ORIGIN = { latitude: 46.5, longitude: 8.0 };
 
 // ---------- synthetic data ----------
@@ -78,12 +79,20 @@ function terrariumTile(z, x, scenario) {
 }
 
 async function routeSynthetic(context, scenario, log) {
-  await context.route(/tile\.openstreetmap\.org|elevation-tiles-prod|overpass-api\.de/, (route) => {
+  await context.route(/tile\.openstreetmap\.org|elevation-tiles-prod|overpass-api\.de|api\.adsb\.lol|proxy\.test/, (route) => {
     const url = route.request().url();
     log.push(url);
     if (url.includes('tile.openstreetmap.org')) return route.fulfill({ contentType: 'image/png', body: blankTile });
+    const cors = { 'access-control-allow-origin': '*' };
     if (url.includes('overpass-api.de')) {
-      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ elements: [] }) });
+      return route.fulfill({ contentType: 'application/json', headers: cors, body: JSON.stringify(OVERPASS_MOCK) });
+    }
+    if (url.includes('api.adsb.lol')) {
+      return route.fulfill({ contentType: 'application/json', headers: cors, body: JSON.stringify({ now: Date.now(), ac: [planeRec()] }) });
+    }
+    if (url.includes('proxy.test')) {
+      // adsb.fi-style key from the CORS proxy
+      return route.fulfill({ contentType: 'application/json', headers: cors, body: JSON.stringify({ now: Date.now(), aircraft: [planeRec()] }) });
     }
     const m = url.match(/terrarium\/(\d+)\/(\d+)\/(\d+)\.png/);
     return route.fulfill({
@@ -93,6 +102,41 @@ async function routeSynthetic(context, scenario, log) {
     });
   });
 }
+
+// Mock POIs / aircraft near ORIGIN.
+const M_LAT = 111195;
+const M_LON = M_LAT * Math.cos((ORIGIN.latitude * Math.PI) / 180);
+const offsetPoint = (bearingDeg, distM) => ({
+  lat: ORIGIN.latitude + (distM * Math.cos((bearingDeg * Math.PI) / 180)) / M_LAT,
+  lon: ORIGIN.longitude + (distM * Math.sin((bearingDeg * Math.PI) / 180)) / M_LON,
+});
+const peak = (id, name, bearing, dist, ele) => ({
+  type: 'node',
+  id,
+  ...offsetPoint(bearing, dist),
+  tags: { natural: 'peak', name, ...(ele ? { ele: String(ele) } : {}) },
+});
+const OVERPASS_MOCK = {
+  elements: [
+    peak(1, 'Testhorn', 0, 5000, 2500),
+    peak(2, 'Ostspitze', 90, 8000, 2800),
+    peak(3, 'Suedkamm', 180, 12000, null),
+  ],
+};
+const PLANE = offsetPoint(20, 15000);
+const planeRec = () => ({
+  hex: 'abc123',
+  flight: 'TST123  ',
+  lat: PLANE.lat,
+  lon: PLANE.lon,
+  alt_baro: 20000,
+  alt_geom: 20000,
+  gs: 100,
+  track: 90,
+  t: 'A320',
+  r: 'HB-TST',
+  seen_pos: 0,
+});
 
 // ---------- helpers ----------
 const setRange = (page, testId, value) =>
@@ -106,7 +150,7 @@ const setRange = (page, testId, value) =>
   );
 const text = (page, id) => page.locator(`[data-testid="${id}"]`).innerText();
 
-async function openApp(browser, base, scenario, { shot = false } = {}) {
+async function openApp(browser, base, scenario, { shot = false, hash = '', settings = null } = {}) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 1,
@@ -117,14 +161,17 @@ async function openApp(browser, base, scenario, { shot = false } = {}) {
   });
   const requests = [];
   await routeSynthetic(context, scenario, requests);
+  if (settings) {
+    await context.addInitScript((v) => localStorage.setItem('point.settings.v1', JSON.stringify(v)), settings);
+  }
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-  await page.goto(`${base}?debug=1`);
+  await page.goto(`${base}?debug=1${hash}`);
   await page.locator('[data-testid="start-screen"]').waitFor();
   await page.locator('[data-testid="start-button"]').click();
-  await page.locator('[data-testid="hud"]').waitFor();
+  await page.locator('[data-testid="hud"]').waitFor({ state: 'attached' });
   return { context, page, errors, requests, shot };
 }
 
@@ -220,6 +267,140 @@ try {
     await page.locator('[data-testid="view-toggle"]').click();
     await context.close();
     console.log('ok  flat scenario:', t);
+  }
+
+  // Scenario 3: AR POIs, sky, aircraft, POI target, pins (flat terrain).
+  {
+    const { context, page, errors } = await openApp(browser, base, 'flat', { settings: { aircraftProxy: 'https://proxy.test' } });
+    fs.mkdirSync(SHOT_DIR, { recursive: true });
+    await setRange(page, 'debug-heading', 0);
+    await setRange(page, 'debug-pitch', 0);
+
+    // POI label visible in the camera pane when aiming at the mock peak.
+    const pill = page.locator('.pt-ar-pill', { hasText: 'Testhorn' });
+    await pill.waitFor({ state: 'visible', timeout: 15000 });
+    const pane = await page.locator('.pane-camera').boundingBox();
+    const pb = await pill.boundingBox();
+    assert.ok(pb.x >= pane.x && pb.x + pb.width <= pane.x + pane.width && pb.y >= pane.y && pb.y + pb.height <= pane.y + pane.height, 'POI label inside camera pane');
+    assert.match(await pill.innerText(), /5\.0 km/, 'POI distance on label');
+
+    // Sky layer: canvas present, sized to the pane; toggle hides/shows it.
+    const canvas = page.locator('.pt-sky-canvas');
+    assert.equal(await canvas.count(), 1, 'sky canvas');
+    assert.ok((await canvas.boundingBox()).width > 300, 'sky canvas sized to pane');
+    const openSettings = async () => {
+      await page.locator('[data-testid="more-button"]').click();
+      await page.locator('[data-testid="settings-button"]').click();
+    };
+    const closeSheet = () => page.getByRole('button', { name: 'Done' }).last().click();
+    await openSettings();
+    await page.locator('[data-testid="set-sky"]').uncheck();
+    assert.equal(await canvas.isVisible(), false, 'sky hidden when toggled off');
+    await page.locator('[data-testid="set-sky"]').check();
+    assert.ok(await canvas.isVisible(), 'sky visible when toggled on');
+    // Sun calibration control shows the safety text.
+    assert.ok(await page.locator('.pt-sky-calibrate').count(), 'sun calibrate button in settings');
+    await page.locator('.pt-sky-calibrate button', { hasText: 'Calibrate compass with sun' }).click();
+    assert.ok(await page.locator('.pt-sky-warn', { hasText: 'Never look directly at the sun' }).isVisible(), 'sun safety text');
+    await page.locator('.pt-sky-calibrate button', { hasText: 'Cancel' }).click();
+
+    // Aircraft: off by default, label appears after toggling on; attribution shown.
+    assert.equal(await page.locator('.pt-air-label').count(), 0, 'no aircraft label by default');
+    assert.equal(await page.locator('[data-testid="air-attrib"]').isVisible(), false, 'attribution hidden when off');
+    await page.locator('[data-testid="set-aircraft"]').check();
+    await closeSheet();
+    const plane = page.locator('.pt-air-label', { hasText: 'TST123' });
+    await plane.waitFor({ state: 'visible', timeout: 15000 });
+    assert.match(await text(page, 'air-attrib'), /Aircraft data: adsb\.lol \(ODbL\)/, 'aircraft attribution');
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: `${SHOT_DIR}/e2e-ar.png` });
+    await plane.click();
+    assert.ok(await page.locator('.pt-air-card', { hasText: 'A320' }).isVisible(), 'aircraft detail card');
+    await page.locator('.pt-air-close').click();
+
+    // Tap POI label -> target.
+    await pill.click();
+    await page.waitForFunction(() => /· poi · Testhorn/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    assert.match(await text(page, 'hud-target'), /^5\.00 km · poi/);
+    await page.locator('[data-testid="poi-lock"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '1');
+    await page.locator('[data-testid="poi-clear"]').click();
+    await page.waitForFunction(() => !/poi/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+
+    // Pins: Navigate shows the arrow; export downloads GeoJSON.
+    await page.locator('[data-testid="locks-button"]').click();
+    assert.match(await page.locator('[data-testid="lock-item"]').first().innerText(), /Testhorn/, 'poi pin named');
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('[data-testid="export-geojson"]').click()]);
+    const gj = JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
+    assert.equal(gj.type, 'FeatureCollection');
+    assert.equal(gj.features.length, 1);
+    await page.locator('[data-testid="pin-navigate"]').first().click();
+    await page.locator('.nav-card .pt-tri-arrow').waitFor({ state: 'visible' });
+    assert.match(await page.locator('.nav-card .pt-tri-arrow-dist').innerText(), /km/, 'nav distance');
+    await page.locator('[data-testid="nav-stop"]').click();
+    assert.equal(await page.locator('.nav-card').isVisible(), false, 'nav stopped');
+
+    // Triangulation: sighting 1 aimed east at a target 3 km away, move (tap map), sighting 2.
+    const T = offsetPoint(90, 3000);
+    const bearingTo = (a, b) => {
+      const dy = (b.lat - a.lat) * M_LAT;
+      const dx = (b.lon - a.lon) * M_LON;
+      return ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+    };
+    await setRange(page, 'debug-heading', 90);
+    await page.locator('[data-testid="more-button"]').click();
+    await page.locator('[data-testid="more-tri"]').click();
+    const sheet = page.locator('.pt-tri-sheet.pt-tri-open');
+    await sheet.waitFor();
+    await sheet.getByRole('button', { name: 'Record sighting' }).click();
+    await sheet.getByText(/Record sighting 2|Walk sideways|Move further/).waitFor();
+    const mb = await page.locator('.maplibregl-canvas').boundingBox();
+    const before = await text(page, 'debug-pos');
+    await page.mouse.click(mb.x + mb.width / 2, mb.y + 14);
+    await page.waitForFunction((b) => document.querySelector('[data-testid="debug-pos"]').textContent !== b, before);
+    const [la, lo] = (await text(page, 'debug-pos')).replace('pos: ', '').split(',').map(Number);
+    const p2 = { lat: la, lon: lo };
+    const brg2 = Math.round(bearingTo(p2, T));
+    await setRange(page, 'debug-heading', brg2 % 360);
+    await page.waitForTimeout(700); // session polls the live position every 500 ms
+    await sheet.getByRole('button', { name: /Record sighting/ }).click();
+    await page.locator('.pt-tri-big').waitFor({ timeout: 5000 });
+    const big = await page.locator('.pt-tri-big').innerText();
+    const dm = /^([\d.]+) (km|m)$/.exec(big);
+    assert.ok(dm, `triangulation distance format: ${big}`);
+    const got = parseFloat(dm[1]) * (dm[2] === 'km' ? 1000 : 1);
+    const truth = Math.hypot((T.lat - p2.lat) * M_LAT, (T.lon - p2.lon) * M_LON);
+    assert.ok(Math.abs(got - truth) / truth < 0.15, `triangulated ${got} m vs true ${Math.round(truth)} m`);
+    await sheet.getByRole('button', { name: 'Show on map' }).click();
+    await page.waitForTimeout(1500);
+    await page.screenshot({ path: `${SHOT_DIR}/e2e-tri.png` });
+    await page.locator('[data-testid="more-button"]').click();
+    await page.locator('[data-testid="more-tri"]').click();
+    await sheet.getByRole('button', { name: 'Save as pin' }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '2');
+
+    // More menu screenshot.
+    await page.locator('[data-testid="more-button"]').click();
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: `${SHOT_DIR}/e2e-more.png` });
+
+    const real = errors.filter((e) => !/Failed to load resource/i.test(e));
+    assert.deepEqual(real, [], `no page errors: ${real}`);
+    await context.close();
+    console.log('ok  features scenario: AR, sky, aircraft, POI target, pins, triangulation');
+  }
+
+  // Scenario 4: share link on load shows a pin.
+  {
+    const { context, page } = await openApp(browser, base, 'flat', { hash: '#p=46.51,8.01,Hello%20Peak' });
+    await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '1');
+    await page.locator('.toast', { hasText: 'Hello Peak' }).waitFor();
+    await page.locator('[data-testid="locks-button"]').click();
+    const item = await page.locator('[data-testid="lock-item"]').first().innerText();
+    assert.match(item, /Hello Peak/);
+    assert.match(item, /46\.51000, 8\.01000/);
+    await context.close();
+    console.log('ok  share link scenario');
   }
   console.log('e2e passed; screenshot:', SHOT);
 } catch (e) {

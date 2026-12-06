@@ -88,3 +88,43 @@ body { position: fixed; inset: 0; overflow: hidden; touch-action: manipulation; 
 .toast.warn { border-color: #ffb020; }
 
 .maplibregl-ctrl-attrib { font-size: 11px; }
+
+/* layer stack over the camera: video < sky(2) < AR(2) < aircraft(3) < HUD(4) */
+.hud { z-index: 4; }
+.pt-air-root { z-index: 3; }
+/* aircraft card sits under the compass tape instead of covering the HUD readouts */
+.pt-air-root .pt-air-card { top: calc(var(--sat) + 54px); bottom: auto; }
+.pane-camera .nav-card, .pane-camera .measure-wrap { z-index: 5; }
+
+.btn.small { min-height: 40px; padding: 0 12px; font-size: 14px; }
+.toolbar-row .btn { font-size: 15px; }
+.toolbar-row .btn:last-child { flex: 0 0 52px; }
+.hud-actions { display: flex; gap: 8px; pointer-events: auto; }
+
+.nav-card { position: absolute; right: calc(var(--sar) + 10px); top: calc(var(--sat) + 54px); display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; backdrop-filter: blur(6px); }
+.nav-card .pt-tri-arrow svg { width: 40px; height: 40px; }
+.nav-card .pt-tri-arrow-dist { font-size: 16px; }
+.nav-card .pt-tri-arrow { font-size: 12px; gap: 8px; }
+.nav-name { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; }
+
+.measure-wrap { position: absolute; left: calc(var(--sal) + 10px); top: calc(var(--sat) + 54px); display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: calc(100% - 20px); }
+.measure-close { align-self: flex-end; min-height: 36px; min-width: 36px; }
+
+.air-attrib { position: absolute; left: 8px; bottom: 6px; z-index: 2; font-size: 11px; background: rgba(255, 255, 255, 0.8); color: #222; padding: 1px 6px; border-radius: 6px; }
+.air-attrib a { color: #045; }
+
+.lock-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.lock-actions .btn { min-height: 44px; flex: 1 1 auto; padding: 0 10px; font-size: 14px; }
+.locks li { flex-direction: column; align-items: stretch; background: rgba(255, 255, 255, 0.04); border-radius: 12px; padding: 8px; }
+.sheet h3 { margin: 10px 0 0; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.row.text input { flex: 1; min-width: 0; min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: #0b0f14; color: var(--fg); padding: 0 10px; font: inherit; font-size: 14px; user-select: text; -webkit-user-select: text; }
+.menu-item { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; text-align: left; min-height: 64px; padding: 8px 14px; }
+.menu-item .fine { margin: 0; font-weight: 400; }
+.cal-wrap { display: flex; }
+.cal-wrap .pt-sky-panel { max-width: none; width: 100%; }
+.sheet.calibrating { background: transparent; pointer-events: none; }
+.sheet.calibrating .sheet-panel { pointer-events: auto; }
+.sheet.calibrating .sheet-head, .sheet.calibrating .sheet-body > :not(.cal-wrap) { display: none; }
+
+.rotate-overlay { position: fixed; inset: 0; z-index: 100; background: #0b0f14; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; font-size: 18px; }
+.rotate-icon { font-size: 56px; }

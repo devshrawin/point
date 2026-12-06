@@ -99,7 +99,7 @@ export class SettingsSheet extends Sheet {
         this.root.classList.toggle('calibrating', open);
       }, 0),
     );
-    const aircraftNote = el('p', { class: 'fine', 'data-testid': 'air-attrib-note' }, 'Polls adsb.lol every ~10 s. Aircraft data: adsb.lol (ODbL)');
+    const aircraftNote = el('p', { class: 'fine', 'data-testid': 'air-attrib-note' }, 'Polls every ~10 s. Aircraft data: adsb.lol (ODbL) / adsb.fi');
 
     this.body.append(
       el('h3', {}, 'Overlays'),
@@ -107,6 +107,14 @@ export class SettingsSheet extends Sheet {
       checkbox('Sun & moon overlay', s.showSky, (v) => set('showSky', v), 'set-sky'),
       checkbox('Aircraft labels (ADS-B, uses adsb.lol)', s.showAircraft, (v) => set('showAircraft', v), 'set-aircraft'),
       aircraftNote,
+      el('label', { class: 'row text' },
+        el('span', {}, 'Aircraft proxy'),
+        (() => {
+          const i = el('input', { type: 'url', placeholder: 'https://…workers.dev (optional)', value: s.aircraftProxy, 'data-testid': 'set-air-proxy' });
+          i.addEventListener('change', () => set('aircraftProxy', i.value.trim()));
+          return i;
+        })()),
+      el('p', { class: 'fine' }, 'Aircraft needs a proxy — see proxy/README.md'),
       checkbox('Check OSM buildings within 2 km (uses Overpass)', s.buildings, (v) => set('buildings', v), 'set-buildings'),
       el('h3', {}, 'Compass & camera'),
       offset.row,
