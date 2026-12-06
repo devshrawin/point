@@ -8,7 +8,9 @@ export interface LockedPin {
   elevation: number | null;
   distance: number;
   bearing: number;
-  method: Method;
+  method: Method | 'poi' | 'triangulate' | 'shared';
+  /** Optional label (POI name, shared point name). */
+  name?: string;
 }
 
 const KEY = 'point.locks.v1';

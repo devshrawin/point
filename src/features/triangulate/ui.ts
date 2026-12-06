@@ -80,8 +80,9 @@ const CSS = `
  border-radius:16px 16px 0 0;padding:12px 16px calc(14px + env(safe-area-inset-bottom));font:14px/1.35 system-ui,sans-serif;
  box-shadow:0 -4px 20px rgba(0,0,0,.4);transform:translateY(100%);transition:transform .2s ease;max-height:60vh;overflow:auto}
 .pt-tri-sheet.pt-tri-open{transform:translateY(0)}
+.pt-tri-close{position:absolute;right:8px;top:6px;width:44px;height:44px;border:0;background:none;color:#f2f4f7;font-size:24px}
 .pt-tri-handle{width:36px;height:4px;border-radius:2px;background:#555;margin:0 auto 8px}
-.pt-tri-step{font-size:15px;font-weight:600;margin-bottom:8px}
+.pt-tri-step{margin-right:44px;font-size:15px;font-weight:600;margin-bottom:8px}
 .pt-tri-warn{color:#ffb84d}
 .pt-tri-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
 .pt-tri-cell{background:#23272e;border-radius:8px;padding:6px 10px}
@@ -127,6 +128,11 @@ export function createTriangulatePanel(container: HTMLElement, deps: PanelDeps):
   const session = deps.session ?? createSession();
   const root = el('div', 'pt-tri-sheet');
   root.append(el('div', 'pt-tri-handle'));
+  const closeBtn = el('button', 'pt-tri-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', 'Close');
+  closeBtn.addEventListener('click', () => root.classList.remove('pt-tri-open'));
+  root.append(closeBtn);
   const body = el('div', 'pt-tri-body');
   root.append(body);
   container.append(root);
@@ -211,7 +217,7 @@ export function createTriangulatePanel(container: HTMLElement, deps: PanelDeps):
       );
     }
     body.append(row);
-    root.classList.toggle('pt-tri-open', s.phase !== 'idle' || root.classList.contains('pt-tri-open'));
+    
   };
 
   const unsub = session.subscribe(render);

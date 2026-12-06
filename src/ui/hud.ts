@@ -1,5 +1,18 @@
 import type { OrientationState } from '../sensors/orientation';
 import type { TargetEstimate } from '../geo/raycast';
+
+/** A POI chosen by tapping its AR label. */
+export interface PoiTarget {
+  method: 'poi';
+  distance: number;
+  lat: number;
+  lon: number;
+  elevation: number;
+  name: string;
+  uncertainty: null;
+  buildingName?: undefined;
+}
+export type UiTarget = TargetEstimate | PoiTarget;
 import { compassPoint, el, formatDistance, signed } from './dom';
 
 const LABELS: Record<number, string> = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 180: 'S', 225: 'SW', 270: 'W', 315: 'NW' };
@@ -11,6 +24,8 @@ export class Hud {
   private readonly pitch = el('span', { 'data-testid': 'hud-pitch', text: '---' });
   private readonly acc = el('span', { 'data-testid': 'hud-acc', text: '---' });
   private readonly target = el('div', { class: 'target-readout', 'data-testid': 'hud-target', text: 'Waiting for GPS and compass…' });
+  /** Row under the readout for contextual buttons (POI lock / clear). */
+  readonly actions = el('div', { class: 'hud-actions hidden', 'data-testid': 'hud-actions' });
   readonly banner = el('div', { class: 'banner hidden', 'data-testid': 'calib-banner' });
   fov = 63;
 
@@ -30,11 +45,12 @@ export class Hud {
           el('span', { class: 'chip' }, 'ACC ', this.acc),
         ),
         this.target,
+        this.actions,
       ),
     );
   }
 
-  update(o: OrientationState, t: TargetEstimate | null, haveFix: boolean): void {
+  update(o: OrientationState, t: UiTarget | null, haveFix: boolean): void {
     this.heading.textContent = o.heading === null ? '---' : `${Math.round(o.heading)}° ${compassPoint(o.heading)}`;
     this.pitch.textContent = o.pitch === null ? '---' : `${signed(o.pitch)}°`;
     this.acc.textContent = `±${Math.round(o.accuracyDeg)}°${o.source === 'manual' ? ' (manual)' : ''}`;
@@ -50,11 +66,12 @@ export class Hud {
     this.drawTape(o.heading);
   }
 
-  private describe(o: OrientationState, t: TargetEstimate | null, haveFix: boolean): string {
+  private describe(o: OrientationState, t: UiTarget | null, haveFix: boolean): string {
     if (!haveFix) return 'Waiting for GPS…';
     if (o.heading === null || o.pitch === null) return 'Waiting for compass…';
     if (!t) return 'Computing…';
     if (t.method === 'none') return 'No hit · sky / beyond 50 km';
+    if (t.method === 'poi') return `${formatDistance(t.distance)} · poi · ${t.name}`;
     const parts = [formatDistance(t.distance), t.method === 'building' && t.buildingName ? `building: ${t.buildingName}` : t.method];
     if (t.method === 'terrain') parts.push(`elev ${Math.round(t.elevation)} m`);
     return parts.join(' · ');

@@ -9,6 +9,14 @@ export interface Settings {
   buildings: boolean;
   /** Horizontal camera field of view (degrees). */
   fov: number;
+  /** Calibration offset added to the camera pitch (degrees). */
+  pitchOffset: number;
+  /** Show OSM points of interest as AR labels. */
+  showPois: boolean;
+  /** Show sun/moon overlay. */
+  showSky: boolean;
+  /** Show live aircraft (polls adsb.lol). */
+  showAircraft: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -17,6 +25,10 @@ export const DEFAULT_SETTINGS: Settings = {
   eyeHeight: 1.6,
   buildings: false,
   fov: 63,
+  pitchOffset: 0,
+  showPois: true,
+  showSky: true,
+  showAircraft: false,
 };
 
 const KEY = 'point.settings.v1';

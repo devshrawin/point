@@ -1,4 +1,4 @@
-import { Map as MapLibreMap, setWorkerUrl, type GeoJSONSource } from 'maplibre-gl';
+import { LngLatBounds, Map as MapLibreMap, setWorkerUrl, type ExpressionSpecification, type GeoJSONSource } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { destination, type LatLon } from '../geo/math';
@@ -82,7 +82,7 @@ export class PointMap {
 
   private addLayers(): void {
     const m = this.map;
-    for (const id of ['accuracy', 'band', 'cone', 'line', 'target', 'user', 'locks']) {
+    for (const id of ['accuracy', 'band', 'cone', 'line', 'tri', 'target', 'user', 'locks']) {
       m.addSource(id, { type: 'geojson', data: empty() });
     }
     m.addLayer({ id: 'accuracy-fill', type: 'fill', source: 'accuracy', paint: { 'fill-color': '#4cc2ff', 'fill-opacity': 0.15 } });
@@ -90,9 +90,38 @@ export class PointMap {
     m.addLayer({ id: 'cone-outline', type: 'line', source: 'cone', paint: { 'line-color': '#ff5a4f', 'line-width': 1, 'line-opacity': 0.6 } });
     m.addLayer({ id: 'band-fill', type: 'fill', source: 'band', paint: { 'fill-color': '#ffb020', 'fill-opacity': 0.4 } });
     m.addLayer({ id: 'line', type: 'line', source: 'line', paint: { 'line-color': '#ff5a4f', 'line-width': 2.5, 'line-dasharray': [2, 1.5] } });
+    const kind = (k: string) => ['==', ['get', 'kind'], k] as ExpressionSpecification;
+    m.addLayer({ id: 'tri-ellipse', type: 'fill', source: 'tri', filter: kind('ellipse'), paint: { 'fill-color': '#b184ff', 'fill-opacity': 0.25 } });
+    m.addLayer({ id: 'tri-ellipse-line', type: 'line', source: 'tri', filter: kind('ellipse'), paint: { 'line-color': '#b184ff', 'line-width': 1.5 } });
+    m.addLayer({ id: 'tri-ray', type: 'line', source: 'tri', filter: kind('ray'), paint: { 'line-color': '#b184ff', 'line-width': 2.5 } });
+    m.addLayer({ id: 'tri-fix', type: 'circle', source: 'tri', filter: kind('fix'), paint: { 'circle-radius': 8, 'circle-color': '#b184ff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
     m.addLayer({ id: 'locks', type: 'circle', source: 'locks', paint: { 'circle-radius': 7, 'circle-color': '#ffd23f', 'circle-stroke-color': '#000', 'circle-stroke-width': 2 } });
     m.addLayer({ id: 'target', type: 'circle', source: 'target', paint: { 'circle-radius': 9, 'circle-color': '#ff5a4f', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
     m.addLayer({ id: 'user', type: 'circle', source: 'user', paint: { 'circle-radius': 8, 'circle-color': '#2d8cff', 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
+  }
+
+  /** Runs once the style has loaded (immediately if it already has). */
+  whenLoaded(fn: () => void): void {
+    this.whenReady(fn);
+  }
+
+  /** Draws triangulation rays / fix / error ellipse and zooms to them. */
+  showTri(fc: FC): void {
+    this.whenReady(() => {
+      this.setData('tri', fc);
+      const b = new LngLatBounds();
+      const add = (c: unknown): void => {
+        if (Array.isArray(c) && typeof c[0] === 'number') b.extend([c[0], c[1] as number]);
+        else if (Array.isArray(c)) c.forEach(add);
+      };
+      for (const f of fc.features) if (f.geometry.type !== 'Polygon') add((f.geometry as GeoJSON.LineString).coordinates);
+      this.setFollowing(false);
+      if (!b.isEmpty()) this.map.fitBounds(b, { padding: 50, maxZoom: 16, duration: 500 });
+    });
+  }
+
+  clearTri(): void {
+    this.whenReady(() => this.setData('tri', empty()));
   }
 
   private whenReady(fn: () => void): void {

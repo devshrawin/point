@@ -8,6 +8,8 @@ export interface AircraftLayer {
   setData(list: Aircraft[], nowMs?: number): void;
   setObserver(obs: Observer): void;
   setOnSelect(cb: ((a: Aircraft | null) => void) | null): void;
+  /** Programmatically select (show detail card) or deselect (null). */
+  select(id: string | null): void;
   destroy(): void;
 }
 
@@ -242,6 +244,7 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
     setOnSelect: (cb) => {
       onSelect = cb;
     },
+    select,
     destroy() {
       root.remove();
       labels.clear();

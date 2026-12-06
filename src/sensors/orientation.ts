@@ -1,5 +1,5 @@
 import { norm360 } from '../geo/math';
-import { getDeclination } from './declination';
+import { getDeclination, onDeclinationReady } from './declination';
 import { circularLowPass, lowPass } from './filters';
 import { cameraPose } from './pose';
 
@@ -80,8 +80,20 @@ export class OrientationSensor {
     return () => this.listeners.delete(fn);
   }
 
+  private location: { lat: number; lon: number } | null = null;
+
+  /** Recomputes declination now and again once the (lazy) WMM model has loaded. */
   setLocation(lat: number, lon: number): void {
+    const first = this.location === null;
+    this.location = { lat, lon };
     this.declination = getDeclination(lat, lon);
+    if (first) {
+      onDeclinationReady(() => {
+        if (!this.location) return;
+        this.declination = getDeclination(this.location.lat, this.location.lon);
+        this.emit();
+      });
+    }
   }
 
   getDeclination(): number {
