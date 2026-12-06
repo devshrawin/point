@@ -20,6 +20,7 @@ Aim your phone at anything. See it on the map. Point reads GPS, compass heading 
 
 ```sh
 npm i
+npm i --prefix proxy   # worker deps, needed for the identify tests
 npm run dev          # Vite with a self-signed HTTPS cert, listening on the LAN
 ```
 
