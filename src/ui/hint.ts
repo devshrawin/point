@@ -3,7 +3,7 @@ import { trapDialog, type DialogHandle } from './a11y';
 
 const KEY = 'point.hint.v1';
 
-/** One-time overlay with arrows pointing at the Lock, Mode and More buttons. Removes itself on tap. */
+/** One-time overlay with arrows pointing at the Save pin, Show on map and More buttons. Removes itself on tap. */
 export function showFirstRunHint(host: HTMLElement, targets: { lock: HTMLElement; mode: HTMLElement; more: HTMLElement }): void {
   try {
     if (localStorage.getItem(KEY)) return;
@@ -21,8 +21,8 @@ export function showFirstRunHint(host: HTMLElement, targets: { lock: HTMLElement
     ov.remove();
   };
   const tips: [HTMLElement, string][] = [
-    [targets.lock, 'Lock pin'],
-    [targets.mode, 'Auto / manual'],
+    [targets.lock, 'Save pin'],
+    [targets.mode, 'See it on the map'],
     [targets.more, 'More tools'],
   ];
   let dialog: DialogHandle | null = null;
@@ -48,7 +48,7 @@ export function showFirstRunHint(host: HTMLElement, targets: { lock: HTMLElement
   tips.forEach(([, label], i) => ov.append(el('div', { class: `hint-tip hint-tip-${i}` }, el('span', {}, label), el('i', { 'aria-hidden': 'true' }, '↓'))));
   ov.append(
     el('h2', { class: 'sr-only', id: 'hint-title' }, 'Quick tour'),
-    el('p', { class: 'sr-only', id: 'hint-desc' }, 'Lock pin saves the current target. Auto or manual switches distance mode. More tools opens the menu.'),
+    el('p', { class: 'sr-only', id: 'hint-desc' }, 'Save pin keeps the current target. Show on map shows where you are pointing. More opens other tools.'),
     el('p', { class: 'hint-dismiss' }, 'Tap anywhere to dismiss'),
   );
   host.append(ov);

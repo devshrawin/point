@@ -1,4 +1,4 @@
-.cal { position: fixed; inset: 0; z-index: 95; display: flex; align-items: center; justify-content: center; padding: calc(var(--sat) + 16px) calc(var(--sar) + 16px) calc(var(--sab) + 16px) calc(var(--sal) + 16px); background: rgba(6, 10, 15, 0.82); backdrop-filter: blur(6px); overflow-y: auto; }
+.cal { position: fixed; inset: 0; z-index: 95; display: flex; align-items: center; justify-content: center; padding: calc(var(--sat) + 16px) calc(var(--sar) + 16px) calc(var(--sab) + 16px) calc(var(--sal) + 16px); background: rgba(6, 10, 15, 0.94); backdrop-filter: blur(12px); overflow-y: auto; }
 .cal-card { width: 100%; max-width: 380px; margin: auto; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; }
 .cal-stage { width: 100%; height: 190px; display: flex; align-items: center; justify-content: center; }
 .cal-title { margin: 4px 0 0; font-size: 26px; line-height: 1.2; }
@@ -11,7 +11,7 @@
 .cal-tips { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 15px; color: var(--muted); }
 .cal-tips li::before { content: '•'; margin-right: 8px; color: var(--accent); }
 .cal-skip, .cal-next { width: 100%; margin-top: 8px; }
-.cal-skip { background: transparent; border-color: transparent; color: var(--muted); }
+.cal-skip { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.25); color: #e8eef5; }
 .cal-next { min-height: 56px; font-size: 18px; }
 .cal-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 

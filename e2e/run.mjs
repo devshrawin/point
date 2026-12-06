@@ -828,7 +828,7 @@ try {
       const { context, page, errors } = await openApp(nogl, base, 'ridge');
       await setRange(page, 'debug-heading', 90);
       await setRange(page, 'debug-pitch', 0);
-      await page.waitForFunction(() => /^3\.\d+ km/.test(document.querySelector('[data-testid="hud-target"]').textContent), null, { timeout: 15000 });
+      await page.waitForFunction(() => /^3\.\d km away/.test(document.querySelector('[data-testid="hud-distance"]').textContent), null, { timeout: 15000 });
       assert.equal(await page.locator('.maplibregl-canvas').count(), 0, 'no map canvas');
       await page.locator('[data-testid="view-toggle"]').click(); // camera -> split
       const msg = page.locator('[data-testid="map-unavailable"]');

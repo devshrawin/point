@@ -996,9 +996,9 @@ export function mountApp(root: HTMLElement): void {
     document.body.classList.add('running');
     // Calibration is the first thing after Start; the toolbar tour follows it. `?nocal=1` skips both (e2e).
     if (new URLSearchParams(location.search).get('nocal') === '1') {
-      showFirstRunHint(document.body, { lock: lockBtn, mode: modeBtn, more: moreBtn });
+      showFirstRunHint(document.body, { lock: lockBtn, mode: hud.showMapBtn, more: moreBtn });
     } else {
-      void showCalibration(orientation).then(() => showFirstRunHint(document.body, { lock: lockBtn, mode: modeBtn, more: moreBtn }));
+      void showCalibration(orientation).then(() => showFirstRunHint(document.body, { lock: lockBtn, mode: hud.showMapBtn, more: moreBtn }));
       startCalibrationWatch(orientation);
     }
     try {
