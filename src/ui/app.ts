@@ -571,6 +571,7 @@ export function mountApp(root: HTMLElement): void {
     navArrow = createNavArrow(navCard);
     navCard.append(el('span', { class: 'fine nav-name', 'data-testid': 'nav-name' }, l.name ?? 'Pin'), el('button', { class: 'btn small', 'aria-label': 'Stop navigation', 'data-testid': 'nav-stop', onclick: stopNav }, '✕'));
     navCard.classList.remove('hidden');
+    if (pos && lastPose) navArrow.update(navInfo(pos, lastPose.heading, l)); // no empty first paint
     if (view === 'map') {
       view = 'split';
       applyView();
