@@ -11,6 +11,7 @@ export class GeoSensor {
   private listeners = new Set<(p: Position) => void>();
   private errorListeners = new Set<(e: GeolocationPositionError) => void>();
   position: Position | null = null;
+  private manualOverride = false;
 
   start(): void {
     if (this.watchId !== null || !('geolocation' in navigator)) return;
@@ -28,10 +29,12 @@ export class GeoSensor {
 
   /** Debug mode: override position (e.g. map click). */
   setManual(lat: number, lon: number): void {
+    this.manualOverride = true; // debug position wins over live GPS from now on
     this.set({ lat, lon, altitude: null, accuracy: 5, manual: true });
   }
 
   private set(p: Position): void {
+    if (this.manualOverride && !p.manual) return;
     this.position = p;
     this.listeners.forEach((fn) => fn(p));
   }
