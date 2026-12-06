@@ -176,6 +176,28 @@ describe('estimator throttling', () => {
   });
 });
 
+describe('side-ray tile demand', () => {
+  it('side rays use z<=11 beyond 10 km and stop at 1.5x the main hit', async () => {
+    const wall = destination(origin, 90, 30_000);
+    const inner = syntheticTiles((_lat, lon) => (lon >= wall.lon ? 3000 : 0));
+    const requested: { z: number; x: number; y: number }[] = [];
+    const terrain = new Terrain(async (z, x, y) => {
+      requested.push({ z, x, y });
+      return inner(z, x, y);
+    }, { maxBytes: 400 * 128 * 1024 });
+    const r = await estimateTarget({ ...origin, eyeHeight: 1.6, bearing: 90, pitch: 0.5, accuracyDeg: 5 }, { terrain });
+    expect(r.method).toBe('terrain');
+    expect(Math.abs(r.distance - 30_000)).toBeLessThan(500);
+    const far = requested.filter((t) => t.z === 12);
+    const keys = new Set(requested.map((t) => `${t.z}/${t.x}/${t.y}`));
+    expect(keys.size).toBe(requested.length);
+    // z12 only along the main ray (a 1-tile-wide corridor); side rays add z11 tiles.
+    expect(far.length).toBeLessThanOrEqual(8);
+    expect(requested.filter((t) => t.z === 11).length).toBeGreaterThan(0);
+    expect(requested.length).toBeLessThanOrEqual(24);
+  });
+});
+
 describe('audit fixes: raycast', () => {
   it('grazing ray hits a thin 30 m ridge in front of a bigger far mountain', async () => {
     const ridge = destination(origin, 90, 8000);

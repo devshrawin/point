@@ -51,6 +51,13 @@ const GROUND_ZOOM = 14;
 
 export const zoomForDistance = (d: number): number => (d < 2000 ? 14 : d < 10000 ? 13 : 12);
 
+/** Side rays (uncertainty cone) use a coarser DEM beyond SIDE_COARSE_FROM: they only bound the band. */
+const SIDE_COARSE_FROM = 10_000;
+const SIDE_MAX_ZOOM = 11;
+/** Side rays stop at this multiple of the main hit distance. */
+const SIDE_RANGE_FACTOR = 1.5;
+const sideZoomForDistance = (d: number): number => (d < SIDE_COARSE_FROM ? zoomForDistance(d) : Math.min(zoomForDistance(d), SIDE_MAX_ZOOM));
+
 /** Step size grows with distance: 10 m near, up to 150 m far. */
 export const stepForDistance = (d: number): number => Math.min(150, Math.max(10, d * 0.03));
 
@@ -73,13 +80,16 @@ const SKY_HEIGHT = 9000;
 const SKY_MARGIN = 500;
 
 /** Metres per DEM pixel at the zoom used for distance d (never step coarser than the data). */
-const pixelSize = (d: number, lat: number): number =>
-  (156543.03 * Math.cos(toRad(lat))) / 2 ** zoomForDistance(d);
+const pixelSize = (d: number, lat: number, zoomFor: ZoomFor): number =>
+  (156543.03 * Math.cos(toRad(lat))) / 2 ** zoomFor(d);
+
+type ZoomFor = (d: number) => number;
 
 async function marchTerrain(
   terrain: Terrain,
   r: Ray,
   maxDist: number,
+  zoomFor: ZoomFor = zoomForDistance,
 ): Promise<{ distance: number; elevation: number } | null> {
   let prev = 0;
   let d = stepForDistance(0);
@@ -88,7 +98,7 @@ async function marchTerrain(
   for (;;) {
     d = Math.min(d, maxDist);
     const p = destination(r.origin, r.bearing, d);
-    const ground = await elevationAt(terrain, p, zoomForDistance(d));
+    const ground = await elevationAt(terrain, p, zoomFor(d));
     if (ground > maxGround) maxGround = ground;
     const h = rayHeight(r, d);
     if (h <= ground) {
@@ -98,7 +108,7 @@ async function marchTerrain(
       let hiGround = ground;
       for (let i = 0; i < 14; i++) {
         const mid = (lo + hi) / 2;
-        const g = await elevationAt(terrain, destination(r.origin, r.bearing, mid), zoomForDistance(mid));
+        const g = await elevationAt(terrain, destination(r.origin, r.bearing, mid), zoomFor(mid));
         if (rayHeight(r, mid) <= g) {
           hi = mid;
           hiGround = g;
@@ -113,7 +123,7 @@ async function marchTerrain(
     prev = d;
     // Clearance-limited step: a 45° slope cannot close the gap faster than 1:1; never coarser
     // than the DEM resolution or the distance schedule, so thin ridges are not stepped over.
-    const cap = Math.max(MIN_STEP, Math.min(stepForDistance(d), pixelSize(d, r.origin.lat)));
+    const cap = Math.max(MIN_STEP, Math.min(stepForDistance(d), pixelSize(d, r.origin.lat, zoomFor)));
     d += Math.min(cap, Math.max(MIN_STEP, (h - ground) / tan45));
   }
 }
@@ -209,11 +219,15 @@ async function uncertainty(
   onWarning?: (msg: string) => void,
 ): Promise<Uncertainty> {
   const [leftBearing, rightBearing] = bearingsOf(base, acc);
+  // Side rays only need to bracket the main hit: stop at 1.5x its distance (never past maxDist).
+  const sideMax = Math.min(maxDist, mainDist * SIDE_RANGE_FACTOR);
+  const side = (r: Ray): Promise<{ distance: number; elevation: number } | null> =>
+    marchTerrain(terrain, r, sideMax, sideZoomForDistance);
   const settled = await Promise.allSettled([
-    marchTerrain(terrain, { ...base, pitch: base.pitch - 0.5 }, maxDist),
-    marchTerrain(terrain, { ...base, pitch: base.pitch + 0.5 }, maxDist),
-    marchTerrain(terrain, { ...base, bearing: leftBearing }, maxDist),
-    marchTerrain(terrain, { ...base, bearing: rightBearing }, maxDist),
+    side({ ...base, pitch: base.pitch - 0.5 }),
+    side({ ...base, pitch: base.pitch + 0.5 }),
+    side({ ...base, bearing: leftBearing }),
+    side({ ...base, bearing: rightBearing }),
   ]);
   // A failed side ray (e.g. a tile did not load) is treated as open-ended: the main hit stands.
   const results = settled.map((s) => (s.status === 'fulfilled' ? s.value : null));

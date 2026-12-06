@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeTerrarium, Terrain, TILE_SIZE, tilesForRadius, type TileFetcher } from './terrain';
+import { decodeTerrarium, INVALID_ELEVATION, TILE_BYTES, Terrain, TILE_SIZE, tilesForRadius, type TileFetcher } from './terrain';
 
 describe('terrarium', () => {
   it('decodes elevation from RGB', () => {
@@ -11,7 +11,7 @@ describe('terrarium', () => {
     // -10 m => 32758 => R=127, G=246
     rgba.set([127, 246, 0, 255], 8);
     const out = decodeTerrarium(rgba);
-    expect(out[0]).toBeCloseTo(1000.5, 5);
+    expect(out[0]).toBe(1001); // rounded to whole metres (Int16)
     expect(out[1]).toBe(0);
     expect(out[2]).toBe(-10);
   });
@@ -53,27 +53,40 @@ describe('Terrain', () => {
 });
 
 describe('audit fixes: terrain', () => {
-  it('decode marks out-of-range elevations invalid (NaN)', () => {
+  it('decode marks out-of-range elevations invalid (INVALID_ELEVATION)', () => {
     const rgba = new Uint8ClampedArray(TILE_SIZE * TILE_SIZE * 4);
     for (let i = 0; i < TILE_SIZE * TILE_SIZE; i++) rgba.set([128, 0, 0, 255], i * 4);
     rgba.set([255, 255, 255, 255], 0); // +32767 m
     rgba.set([0, 0, 0, 255], 4); // -32768 m
     const t = decodeTerrarium(rgba);
-    expect(Number.isNaN(t[0])).toBe(true);
-    expect(Number.isNaN(t[1])).toBe(true);
+    expect(t).toBeInstanceOf(Int16Array);
+    expect(t[0]).toBe(INVALID_ELEVATION);
+    expect(t[1]).toBe(INVALID_ELEVATION);
     expect(t[2]).toBe(0);
   });
 
   it('invalid neighbour samples are skipped; fully invalid area rejects', async () => {
-    const bad = new Float32Array(TILE_SIZE * TILE_SIZE).fill(NaN);
-    const mixed = new Float32Array(TILE_SIZE * TILE_SIZE).fill(50);
-    mixed[0] = NaN;
+    const bad = new Int16Array(TILE_SIZE * TILE_SIZE).fill(INVALID_ELEVATION);
+    const mixed = new Int16Array(TILE_SIZE * TILE_SIZE).fill(50);
+    mixed[0] = INVALID_ELEVATION;
     const t1 = new Terrain(async () => mixed);
     await t1.getElevation(46.5, 8, 10);
     expect(t1.sample(46.5, 8, 10)).toBeCloseTo(50, 3);
     const t2 = new Terrain(async () => bad);
     await expect(t2.getElevation(46.5, 8, 10)).rejects.toThrow(/invalid/);
     expect(t2.sample(46.5, 8, 10)).toBeNull();
+  });
+
+  it('budgets by bytes (and maxTiles, whichever is smaller); Float32 fetchers are converted', async () => {
+    expect(new Terrain(async () => new Int16Array(TILE_SIZE * TILE_SIZE), { maxBytes: 10 * TILE_BYTES }).capacity).toBe(10);
+    expect(new Terrain(undefined, { maxBytes: 10 * TILE_BYTES, maxTiles: 4 }).capacity).toBe(4);
+    expect(new Terrain(undefined, { maxBytes: 10 * TILE_BYTES, maxTiles: 40 }).capacity).toBe(10);
+    expect(new Terrain().capacity).toBe(64);
+    const f = new Float32Array(TILE_SIZE * TILE_SIZE).fill(12.4);
+    f[0] = NaN;
+    const t = new Terrain(async () => f);
+    await t.getElevation(46.5, 8, 10);
+    expect(t.sample(46.5, 8, 10)).toBe(12);
   });
 
   it('cache hits refresh LRU order', async () => {

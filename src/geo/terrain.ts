@@ -4,6 +4,10 @@ const FAILURE_COOLDOWN_MS = 20_000;
 export const FETCH_TIMEOUT_MS = 10_000;
 export const MIN_ELEVATION = -11000;
 export const MAX_ELEVATION = 9000;
+/** Sentinel for invalid / no-data samples in stored (Int16) tiles. */
+export const INVALID_ELEVATION = -32768;
+/** Bytes per stored tile (Int16 per pixel). */
+export const TILE_BYTES = TILE_SIZE * TILE_SIZE * 2;
 
 /** fetch() that aborts after `ms` (AbortSignal.timeout, or AbortController fallback for older Safari). */
 export async function fetchWithTimeout(url: string, init: RequestInit = {}, ms = FETCH_TIMEOUT_MS): Promise<Response> {
@@ -19,18 +23,32 @@ export async function fetchWithTimeout(url: string, init: RequestInit = {}, ms =
   }
 }
 
-/** Returns TILE_SIZE*TILE_SIZE elevations in metres, row-major. */
-export type TileFetcher = (z: number, x: number, y: number) => Promise<Float32Array>;
+/**
+ * Returns TILE_SIZE*TILE_SIZE elevations in metres, row-major. Int16Array (whole metres, INVALID_ELEVATION
+ * = no data) is stored as is; a Float32Array (NaN = no data) is rounded into an Int16Array on insert.
+ */
+export type TileFetcher = (z: number, x: number, y: number) => Promise<Int16Array | Float32Array>;
+
+function toInt16(t: Int16Array | Float32Array): Int16Array {
+  if (t instanceof Int16Array) return t;
+  const out = new Int16Array(t.length);
+  for (let i = 0; i < t.length; i++) {
+    const v = t[i]!;
+    out[i] = v >= MIN_ELEVATION && v <= MAX_ELEVATION ? Math.round(v) : INVALID_ELEVATION;
+  }
+  return out;
+}
 
 /**
  * Terrarium: elevation = (R*256 + G + B/256) - 32768.
- * Values outside [MIN_ELEVATION, MAX_ELEVATION] (e.g. canvas readback noise) become NaN = invalid.
+ * Rounded to whole metres. Values outside [MIN_ELEVATION, MAX_ELEVATION] (e.g. canvas readback
+ * noise) become INVALID_ELEVATION.
  */
-export function decodeTerrarium(rgba: ArrayLike<number>): Float32Array {
-  const out = new Float32Array(TILE_SIZE * TILE_SIZE);
+export function decodeTerrarium(rgba: ArrayLike<number>): Int16Array {
+  const out = new Int16Array(TILE_SIZE * TILE_SIZE);
   for (let i = 0; i < out.length; i++) {
     const v = rgba[i * 4] * 256 + rgba[i * 4 + 1] + rgba[i * 4 + 2] / 256 - 32768;
-    out[i] = v >= MIN_ELEVATION && v <= MAX_ELEVATION ? v : NaN;
+    out[i] = v >= MIN_ELEVATION && v <= MAX_ELEVATION ? Math.round(v) : INVALID_ELEVATION;
   }
   return out;
 }
@@ -73,7 +91,10 @@ function globalPixel(lat: number, lon: number, z: number): { gx: number; gy: num
 }
 
 export interface TerrainOptions {
+  /** Cache budget in tiles (128 KB each). If both are given the smaller budget wins. */
   maxTiles?: number;
+  /** Cache budget in bytes (default 64 tiles = 8 MB). */
+  maxBytes?: number;
 }
 
 export interface TileRef {
@@ -146,8 +167,8 @@ export function tilesForRadius(lat: number, lon: number, z: number, rMin: number
 }
 
 export class Terrain {
-  private readonly cache = new Map<string, Float32Array>(); // insertion order = LRU order
-  private readonly pending = new Map<string, Promise<Float32Array>>();
+  private readonly cache = new Map<string, Int16Array>(); // insertion order = LRU order
+  private readonly pending = new Map<string, Promise<Int16Array>>();
   private readonly failures = new Map<string, { at: number; error: Error }>();
   private readonly maxTiles: number;
 
@@ -155,7 +176,7 @@ export class Terrain {
     private readonly fetchTile: TileFetcher = fetchTerrariumTile,
     opts: TerrainOptions = {},
   ) {
-    this.maxTiles = opts.maxTiles ?? 64;
+    this.maxTiles = Math.max(1, Math.floor(Math.min(opts.maxTiles ?? Infinity, (opts.maxBytes ?? 64 * TILE_BYTES) / TILE_BYTES)));
   }
 
   private tileCoords(z: number, gx: number, gy: number): { tx: number; ty: number; px: number; py: number } {
@@ -172,7 +193,7 @@ export class Terrain {
     };
   }
 
-  private loadTile(z: number, x: number, y: number): Promise<Float32Array> {
+  private loadTile(z: number, x: number, y: number): Promise<Int16Array> {
     const key = `${z}/${x}/${y}`;
     const hit = this.cached(z, x, y);
     if (hit) return Promise.resolve(hit);
@@ -181,7 +202,8 @@ export class Terrain {
     const failed = this.failures.get(key);
     if (failed && Date.now() - failed.at < FAILURE_COOLDOWN_MS) return Promise.reject(failed.error);
     const p = this.fetchTile(z, x, y).then(
-      (data) => {
+      (raw) => {
+        const data = toInt16(raw);
         this.pending.delete(key);
         this.failures.delete(key);
         this.cache.set(key, data);
@@ -202,7 +224,7 @@ export class Terrain {
     return p;
   }
 
-  private cached(z: number, x: number, y: number): Float32Array | undefined {
+  private cached(z: number, x: number, y: number): Int16Array | undefined {
     const key = `${z}/${x}/${y}`;
     const t = this.cache.get(key);
     if (t) {
@@ -234,7 +256,7 @@ export class Terrain {
    * all four neighbouring samples are invalid (NaN).
    */
   // One-entry memo of the last tile used by the fast path (sequential samples mostly hit the same tile).
-  private memo: { z: number; tx: number; ty: number; data: Float32Array } | null = null;
+  private memo: { z: number; tx: number; ty: number; data: Int16Array } | null = null;
 
   private lookup(lat: number, lon: number, z: number): { ready: boolean; value: number | null } {
     const fast = this.lookupFast(lat, lon, z);
@@ -265,7 +287,7 @@ export class Terrain {
     const b = t[i + 1]!;
     const c = t[i + TILE_SIZE]!;
     const d = t[i + TILE_SIZE + 1]!;
-    if (a !== a || b !== b || c !== c || d !== d) return undefined;
+    if (a === INVALID_ELEVATION || b === INVALID_ELEVATION || c === INVALID_ELEVATION || d === INVALID_ELEVATION) return undefined;
     const fx = gx - x0;
     const fy = gy - y0;
     return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
@@ -277,7 +299,8 @@ export class Terrain {
     for (const p of px) {
       const t = this.cached(z, p.tx, p.ty);
       if (!t) return { ready: false, value: null };
-      v.push(t[p.py * TILE_SIZE + p.px]);
+      const e = t[p.py * TILE_SIZE + p.px]!;
+      v.push(e === INVALID_ELEVATION ? NaN : e);
     }
     const w = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
     let sum = 0;
