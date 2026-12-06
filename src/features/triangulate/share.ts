@@ -44,7 +44,7 @@ export function decodeShare(hash: string): ShareData | null {
     let name: string | undefined;
     if (parts.length > 2) {
       try {
-        name = decodeURIComponent(parts.slice(2).join(','));
+        name = decodeURIComponent(parts.slice(2).join(',')).replace(CTRL, '').slice(0, 100).trim();
       } catch {
         return null;
       }
@@ -125,8 +125,10 @@ export function pinsToGeoJSON(pins: ExportPin[]): {
   };
 }
 
+const CTRL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
 const xmlEsc = (s: string): string =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  s.replace(CTRL, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 
 export function pinsToKML(pins: ExportPin[], docName = 'Point pins'): string {
   const marks = pins.map((p, i) => {

@@ -73,6 +73,39 @@ export function effectiveSigmaDeg(s: Sighting, expectedDistance: number): number
   return Math.sqrt(h * h + g * g);
 }
 
+const fin = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+
+/** True if a restored sighting has finite numbers within sane ranges. */
+export function validSighting(x: unknown): x is Sighting {
+  if (!x || typeof x !== 'object') return false;
+  const s = x as Record<string, unknown>;
+  return (
+    fin(s.lat) &&
+    Math.abs(s.lat) <= 90 &&
+    fin(s.lon) &&
+    Math.abs(s.lon) <= 180 &&
+    fin(s.bearing) &&
+    s.bearing >= -360 &&
+    s.bearing <= 720 &&
+    fin(s.accuracy) &&
+    s.accuracy >= 0 &&
+    fin(s.pitch) &&
+    Math.abs(s.pitch) <= 180 &&
+    fin(s.ts) &&
+    (s.headingSigmaDeg === undefined || (fin(s.headingSigmaDeg) && s.headingSigmaDeg > 0 && s.headingSigmaDeg <= 90))
+  );
+}
+
+const cleanSighting = (s: Sighting): Sighting => ({
+  lat: s.lat,
+  lon: s.lon,
+  bearing: s.bearing,
+  accuracy: s.accuracy,
+  pitch: s.pitch,
+  ts: s.ts,
+  ...(s.headingSigmaDeg !== undefined ? { headingSigmaDeg: s.headingSigmaDeg } : {}),
+});
+
 export function predictCrossing(first: Sighting, here: LatLon, expectedDistance: number): number {
   const target = destination(first, first.bearing, expectedDistance);
   const b2 = bearingTo(here, target);
@@ -199,6 +232,7 @@ export function createSession(opts: SessionOptions = {}): TriSession {
     }
   };
 
+  let lastEmitted: Snapshot | null = null;
   const snapshot = (): Snapshot => {
     const first = sightings[0];
     const minBaseline = expectedDistance * MIN_BASELINE_FRACTION;
@@ -227,6 +261,7 @@ export function createSession(opts: SessionOptions = {}): TriSession {
 
   const emit = (): Snapshot => {
     const s = snapshot();
+    lastEmitted = s;
     for (const cb of [...subs]) cb(s);
     return s;
   };
@@ -244,7 +279,8 @@ export function createSession(opts: SessionOptions = {}): TriSession {
         if (p && p.v === 1 && Array.isArray(p.sightings) && ['aim1', 'moving', 'result'].includes(p.phase)) {
           phase = p.phase;
           expectedDistance = p.expectedDistance > 0 ? p.expectedDistance : DEFAULT_EXPECTED_DISTANCE;
-          sightings = p.sightings;
+          sightings = p.sightings.filter(validSighting).map(cleanSighting);
+          if (sightings.length === 0 && p.phase !== 'aim1') phase = 'aim1';
           if (phase !== 'aim1' && sightings.length === 0) phase = 'aim1';
         }
       }
@@ -275,7 +311,15 @@ export function createSession(opts: SessionOptions = {}): TriSession {
     },
     updatePosition(p) {
       live = p;
-      emit();
+      // Only the 'moving' phase displays live data; avoid re-rendering on every GPS tick.
+      if (phase !== 'moving') return;
+      const snap = snapshot();
+      const changed =
+        !lastEmitted ||
+        snap.ready !== lastEmitted.ready ||
+        (snap.baseline === null) !== (lastEmitted.baseline === null) ||
+        (snap.baseline !== null && lastEmitted.baseline !== null && Math.abs(snap.baseline - lastEmitted.baseline) > 1);
+      if (changed) emit();
     },
     recordSighting(s) {
       if (phase !== 'aim1' && phase !== 'moving') return snapshot();

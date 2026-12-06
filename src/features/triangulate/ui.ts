@@ -131,27 +131,45 @@ export function createTriangulatePanel(container: HTMLElement, deps: PanelDeps):
   const closeBtn = el('button', 'pt-tri-close', '×');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', 'Close');
-  closeBtn.addEventListener('click', () => root.classList.remove('pt-tri-open'));
   root.append(closeBtn);
   const body = el('div', 'pt-tri-body');
   root.append(body);
   container.append(root);
 
+  let isOpen = false;
+  let destroyed = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+
   const pollPose = (): void => {
     const p = deps.getPose();
     if (p) session.updatePosition({ lat: p.lat, lon: p.lon, accuracy: p.accuracy });
+    refreshDisabled();
+  };
+
+  /** Poll only while the panel is open, a session is active and the page is visible. */
+  const syncPolling = (): void => {
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    const want = !destroyed && isOpen && !hidden && session.getSnapshot().phase !== 'idle';
+    if (want && timer === null) {
+      timer = setInterval(pollPose, deps.pollMs ?? 500);
+      pollPose();
+    } else if (!want && timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
   };
 
   const record = (): void => {
     const p = deps.getPose();
     if (!p) return;
+    const sigma = p.headingSigmaDeg;
     session.recordSighting({
       lat: p.lat,
       lon: p.lon,
       bearing: p.heading,
       accuracy: p.accuracy,
       pitch: p.pitch,
-      headingSigmaDeg: p.headingSigmaDeg,
+      ...(typeof sigma === 'number' && Number.isFinite(sigma) && sigma > 0 ? { headingSigmaDeg: sigma } : {}),
     });
   };
 
@@ -163,36 +181,81 @@ export function createTriangulatePanel(container: HTMLElement, deps: PanelDeps):
     return b;
   };
 
-  const render = (s: Snapshot): void => {
+  // Live references into the currently built DOM so ticks can update in place.
+  interface View {
+    key: string;
+    step: HTMLElement;
+    recordBtn: HTMLButtonElement | null;
+    baseCell: HTMLElement | null;
+    crossCell: HTMLElement | null;
+  }
+  let view: View | null = null;
+
+  function refreshDisabled(): void {
+    if (view?.recordBtn) view.recordBtn.disabled = !deps.getPose();
+  }
+
+  const setCell = (c: HTMLElement, label: string, value: string, cls: string): void => {
+    c.className = `pt-tri-cell ${cls}`.trim();
+    const b = c.firstElementChild as HTMLElement;
+    const sp = c.lastElementChild as HTMLElement;
+    if (b.textContent !== value) b.textContent = value;
+    if (sp.textContent !== label) sp.textContent = label;
+  };
+
+  const updateLive = (s: Snapshot): void => {
+    if (!view) return;
+    const text = stepText(s);
+    if (view.step.textContent !== text) view.step.textContent = text;
+    view.step.className = s.warning ? 'pt-tri-step pt-tri-warn' : 'pt-tri-step';
+    refreshDisabled();
+    if (view.baseCell && view.crossCell) {
+      const baseOk = s.baseline !== null && s.baseline >= s.minBaseline;
+      const crossOk = s.predictedCrossing !== null && s.predictedCrossing >= s.recommendedCrossing;
+      setCell(
+        view.baseCell,
+        `Baseline (aim ≥ ${formatDistance(s.minBaseline)})`,
+        s.baseline === null ? '–' : formatDistance(s.baseline),
+        s.baseline === null ? '' : baseOk ? 'pt-tri-good' : 'pt-tri-bad',
+      );
+      setCell(
+        view.crossCell,
+        `Crossing (aim ≥ ${s.recommendedCrossing}°)`,
+        s.predictedCrossing === null ? '–' : `${s.predictedCrossing.toFixed(0)}°`,
+        s.predictedCrossing === null ? '' : crossOk ? 'pt-tri-good' : 'pt-tri-bad',
+      );
+    }
+  };
+
+  const structureKey = (s: Snapshot): string => {
+    const r = s.result;
+    return [
+      s.phase,
+      s.sightings.length,
+      s.warning ?? '',
+      r ? `${r.distance.toFixed(1)}/${r.errorM.toFixed(1)}/${r.crossingAngle.toFixed(0)}/${r.n}` : '',
+    ].join('|');
+  };
+
+  const build = (s: Snapshot, key: string): void => {
     body.replaceChildren();
-    const step = el('div', s.warning ? 'pt-tri-step pt-tri-warn' : 'pt-tri-step', stepText(s));
+    const step = el('div', 'pt-tri-step', stepText(s));
     body.append(step);
+    const v: View = { key, step, recordBtn: null, baseCell: null, crossCell: null };
     const row = el('div', 'pt-tri-row');
     if (s.phase === 'idle') {
       row.append(button('Start triangulation', () => session.start()));
     } else if (s.phase === 'aim1') {
-      row.append(button('Record sighting', record, false, !deps.getPose()), button('Cancel', () => session.reset(), true));
+      v.recordBtn = button('Record sighting', record, false, !deps.getPose());
+      row.append(v.recordBtn, button('Cancel', () => session.reset(), true));
     } else if (s.phase === 'moving') {
       const grid = el('div', 'pt-tri-grid');
-      const baseOk = s.baseline !== null && s.baseline >= s.minBaseline;
-      const crossOk = s.predictedCrossing !== null && s.predictedCrossing >= s.recommendedCrossing;
-      grid.append(
-        cell(
-          `Baseline (aim ≥ ${formatDistance(s.minBaseline)})`,
-          s.baseline === null ? '–' : formatDistance(s.baseline),
-          s.baseline === null ? '' : baseOk ? 'pt-tri-good' : 'pt-tri-bad',
-        ),
-        cell(
-          `Crossing (aim ≥ ${s.recommendedCrossing}°)`,
-          s.predictedCrossing === null ? '–' : `${s.predictedCrossing.toFixed(0)}°`,
-          s.predictedCrossing === null ? '' : crossOk ? 'pt-tri-good' : 'pt-tri-bad',
-        ),
-      );
+      v.baseCell = cell('', '');
+      v.crossCell = cell('', '');
+      grid.append(v.baseCell, v.crossCell);
       body.append(grid);
-      row.append(
-        button(`Record sighting ${s.sightings.length + 1}`, record, false, !deps.getPose()),
-        button('Cancel', () => session.reset(), true),
-      );
+      v.recordBtn = button(`Record sighting ${s.sightings.length + 1}`, record, false, !deps.getPose());
+      row.append(v.recordBtn, button('Cancel', () => session.reset(), true));
     } else if (s.result) {
       const r = s.result;
       const card = el('div', 'pt-tri-result');
@@ -217,24 +280,42 @@ export function createTriangulatePanel(container: HTMLElement, deps: PanelDeps):
       );
     }
     body.append(row);
-    
+    view = v;
   };
 
+  const render = (s: Snapshot): void => {
+    const key = structureKey(s);
+    if (!view || view.key !== key) build(s, key);
+    updateLive(s);
+    syncPolling();
+  };
+
+  const open = (): void => {
+    isOpen = true;
+    root.classList.add('pt-tri-open');
+    syncPolling();
+    if (timer === null) pollPose();
+  };
+  const close = (): void => {
+    isOpen = false;
+    root.classList.remove('pt-tri-open');
+    syncPolling();
+  };
+  closeBtn.addEventListener('click', close);
+  const onVis = (): void => syncPolling();
+  document.addEventListener('visibilitychange', onVis);
+
   const unsub = session.subscribe(render);
-  const timer = setInterval(pollPose, deps.pollMs ?? 500);
-  pollPose();
   render(session.getSnapshot());
 
   return {
     session,
-    open() {
-      root.classList.add('pt-tri-open');
-    },
-    close() {
-      root.classList.remove('pt-tri-open');
-    },
+    open,
+    close,
     destroy() {
-      clearInterval(timer);
+      destroyed = true;
+      syncPolling();
+      document.removeEventListener('visibilitychange', onVis);
       unsub();
       root.remove();
     },

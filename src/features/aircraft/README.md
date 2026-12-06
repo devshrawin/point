@@ -66,3 +66,11 @@ the azimuth frame, which is true north); pitch positive up; roll positive = devi
 MSL, so pass `eyeElev` as MSL too. Label arrow assumes roughly heading-up screen orientation. Remember to show the
 attribution text, call `ctl.stop()` and `layer.destroy()` on teardown. Tests run in node; DOM and map code are
 type-checked only (not unit-tested). Run: `npx vitest run src/features/aircraft`.
+
+## Known limitations
+- Altitude datum: readsb `alt_geom` is height above the WGS84 ellipsoid, whereas the observer's eye elevation
+  is roughly MSL. The geoid undulation (up to about +-100 m depending on location) is not corrected, so
+  elevation angles to nearby/low aircraft can be slightly off. Falls back to `alt_baro` (pressure altitude,
+  also not true MSL) when `alt_geom` is missing.
+- Timestamps: `lastSeenTs` is computed from the client's receive clock minus the reported age
+  (`seen_pos`/`seen`, or OpenSky `time - time_position`); server clocks are never compared with the device clock.

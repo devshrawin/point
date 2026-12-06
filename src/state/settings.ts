@@ -26,7 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   useDeclination: true,
   eyeHeight: 1.6,
   buildings: false,
-  fov: 63,
+  fov: 53,
   pitchOffset: 0,
   showPois: true,
   showSky: true,

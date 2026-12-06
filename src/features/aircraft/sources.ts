@@ -27,7 +27,9 @@ export function parseReadsb(json: unknown, nowMs: number): Aircraft[] {
   const root = json as Json | null;
   const list = (root?.ac ?? root?.aircraft) as unknown;
   if (!Array.isArray(list)) throw new Error('unexpected readsb payload');
-  const base = num(root?.now) ?? nowMs; // readsb `now` is epoch ms
+  // Ages (`seen`, `seen_pos`) are relative to the server's clock. Anchor them to OUR receive clock
+  // (`nowMs`) instead of the server's `now`, so a skewed phone clock cannot mis-extrapolate positions.
+  const base = nowMs;
   const out: Aircraft[] = [];
   for (const raw of list as Json[]) {
     const lat = num(raw.lat);
@@ -35,6 +37,8 @@ export function parseReadsb(json: unknown, nowMs: number): Aircraft[] {
     const hex = str(raw.hex);
     if (lat === undefined || lon === undefined || !hex) continue;
     const onGround = raw.alt_baro === 'ground';
+    // Known limitation: alt_geom is height above the WGS84 ellipsoid, while observer eye elevation is
+    // ~MSL. The geoid offset (up to ~±100 m worldwide) is not corrected. See README.
     const altGeomFt = num(raw.alt_geom);
     const altBaroFt = num(raw.alt_baro);
     const altFt = altGeomFt ?? altBaroFt ?? 0;
@@ -66,6 +70,9 @@ export function parseOpenSky(json: unknown, nowMs: number): Aircraft[] {
   const states = root?.states;
   if (states === null) return [];
   if (!Array.isArray(states)) throw new Error('unexpected OpenSky payload');
+  // `time` and last_contact/time_position are both server clock (s); only their difference is
+  // trusted, applied to our receive clock `nowMs`.
+  const serverTime = num(root?.time);
   const out: Aircraft[] = [];
   for (const s of states as unknown[][]) {
     const lon = num(s[5]);
@@ -84,7 +91,7 @@ export function parseOpenSky(json: unknown, nowMs: number): Aircraft[] {
       vertRateMps: num(s[11]),
       squawk: str(s[14]),
       onGround: s[8] === true,
-      lastSeenTs: t === undefined ? nowMs : t * 1000,
+      lastSeenTs: t === undefined || serverTime === undefined ? nowMs : nowMs - Math.max(0, serverTime - t) * 1000,
     });
   }
   return out;

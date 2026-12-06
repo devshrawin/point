@@ -249,3 +249,49 @@ describe('session', () => {
     expect(s.getSnapshot().phase).toBe('idle');
   });
 });
+
+describe('hardening', () => {
+  it('decodeShare strips control chars and caps name length', () => {
+    const d = decodeShare('#p=1,2,' + encodeURIComponent('a\u0000b\u001Fc\u007Fd\ne') ) as { name: string };
+    expect(d.name).toBe('abcd\ne');
+    const long = decodeShare('#p=1,2,' + 'x'.repeat(500)) as { name: string };
+    expect(long.name.length).toBe(100);
+  });
+  it('KML escapes and strips control chars', () => {
+    const k = pinsToKML([{ id: 'a', lat: 1, lon: 2, name: 'x\u0001y\u000B<z>' } as never]);
+    expect(k).toContain('<name>xy&lt;z&gt;</name>');
+    expect(k).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/);
+  });
+  it('drops corrupt restored sightings', () => {
+    const good = { lat: 46, lon: 8, bearing: 90, accuracy: 5, pitch: 0, ts: 1, headingSigmaDeg: 2 };
+    const st = memStore();
+    st.map.set(
+      SESSION_KEY,
+      JSON.stringify({
+        v: 1,
+        phase: 'moving',
+        expectedDistance: 2000,
+        sightings: [good, { ...good, lat: null }, { ...good, lon: 999 }, { ...good, bearing: 'x' }, { ...good, accuracy: -1 }, null, { ...good, headingSigmaDeg: 0 }],
+      }),
+    );
+    const snap = createSession({ storage: st }).getSnapshot();
+    expect(snap.sightings).toEqual([good]);
+    expect(snap.phase).toBe('moving');
+    st.map.set(SESSION_KEY, JSON.stringify({ v: 1, phase: 'result', expectedDistance: 1, sightings: [{ lat: NaN }] }));
+    expect(createSession({ storage: st }).getSnapshot().phase).toBe('aim1');
+  });
+  it('updatePosition emits only on meaningful baseline change', () => {
+    const s = createSession({ storage: memStore() });
+    s.start();
+    s.recordSighting({ lat: 46, lon: 8, bearing: 90, accuracy: 5, pitch: 0 });
+    let n = 0;
+    s.subscribe(() => n++);
+    const p = destination({ lat: 46, lon: 8 }, 0, 100);
+    s.updatePosition(p);
+    s.updatePosition(p);
+    s.updatePosition(destination({ lat: 46, lon: 8 }, 0, 100.4));
+    expect(n).toBe(1);
+    s.updatePosition(destination({ lat: 46, lon: 8 }, 0, 110));
+    expect(n).toBe(2);
+  });
+});

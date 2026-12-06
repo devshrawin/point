@@ -4,7 +4,10 @@ import type { Aircraft } from './types';
 export const MAX_EXTRAPOLATE_S = 30;
 export const SMOOTH_MS = 2000;
 
-/** Dead-reckon an aircraft to `nowMs` (age capped at 30 s). */
+/**
+ * Dead-reckon an aircraft to `nowMs` (age capped at 30 s). `lastSeenTs` must be on the client clock
+ * (receive time minus reported age) — the parsers in sources.ts guarantee this.
+ */
 export function extrapolate(a: Aircraft, nowMs: number): Aircraft {
   const dt = Math.min(MAX_EXTRAPOLATE_S, Math.max(0, (nowMs - a.lastSeenTs) / 1000));
   if (dt === 0 || a.onGround) return a;

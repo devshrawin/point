@@ -6,7 +6,7 @@ import { adsbLol, airplanesLive, openSky, parseOpenSky, parseReadsb } from './so
 
 describe('readsb parsing (adsb.lol / airplanes.live)', () => {
   it('parses airborne aircraft and drops position-less ones', () => {
-    const list = adsbLol.parse(adsblol, 0);
+    const list = adsbLol.parse(adsblol, 1_000_000);
     expect(list.find((a) => a.id === 'nopos1')).toBeUndefined();
     const a = list.find((x) => x.id === 'a1b2c3')!;
     expect(a.callsign).toBe('UAL123');
@@ -16,7 +16,8 @@ describe('readsb parsing (adsb.lol / airplanes.live)', () => {
     expect(a.type).toBe('B738');
     expect(a.reg).toBe('N12345');
     expect(a.onGround).toBe(false);
-    expect(a.lastSeenTs).toBe(1796544449001 - 1500);
+    // client receive clock minus `seen_pos`, NOT the server `now`
+    expect(a.lastSeenTs).toBe(1_000_000 - 1500);
   });
   it('handles ground aircraft and falls back to baro altitude', () => {
     const g = parseReadsb(adsblol, 0).find((x) => x.id === 'a3e65d')!;
@@ -41,15 +42,19 @@ describe('readsb parsing (adsb.lol / airplanes.live)', () => {
 
 describe('OpenSky parsing', () => {
   it('parses state vectors in SI units', () => {
-    const list = openSky.parse(opensky, 0);
+    const list = openSky.parse(opensky, 10_000);
     expect(list.map((a) => a.id)).toEqual(['a1b2c3', 'abc123']);
     const a = list[0]!;
     expect(a.callsign).toBe('UAL123');
     expect(a.altM).toBe(11200); // geo preferred
     expect(a.speedMps).toBe(216.3);
-    expect(a.lastSeenTs).toBe(1765007998000);
+    expect(a.lastSeenTs).toBe(10_000 - 2000); // time(server) - time_position = 2 s
     expect(list[1]!.onGround).toBe(true);
     expect(list[1]!.callsign).toBeUndefined();
+  });
+  it('ignores a skewed server clock for readsb ages', () => {
+    const [x] = parseReadsb({ now: 1, ac: [{ hex: 'a', lat: 1, lon: 2, seen: 3 }] }, 50_000);
+    expect(x!.lastSeenTs).toBe(47_000);
   });
   it('handles null states and bad payloads', () => {
     expect(parseOpenSky({ states: null }, 0)).toEqual([]);

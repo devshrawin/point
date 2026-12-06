@@ -105,3 +105,39 @@ describe('polling, rate limit and backoff', () => {
     c.stop();
   });
 });
+
+describe('stop() with a fetch in flight', () => {
+  it('drops late results and errors', async () => {
+    let resolve!: (r: Response) => void;
+    let reject!: (e: unknown) => void;
+    const mk = (kind: 'ok' | 'err') =>
+      vi.fn(
+        () =>
+          new Promise<Response>((res, rej) => {
+            resolve = res;
+            reject = rej;
+            void kind;
+          }),
+      );
+    for (const kind of ['ok', 'err'] as const) {
+      const fetchImpl = mk(kind);
+      const c = createAircraftController({ getObserver: () => obs, fetchImpl, isHidden: () => false });
+      const updates: unknown[] = [];
+      const errs: unknown[] = [];
+      c.onUpdate((u) => updates.push(u));
+      c.onError((e) => errs.push(e));
+      c.start();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      c.stop();
+      if (kind === 'ok') resolve(ok(adsblol));
+      else reject(new Error('late'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(updates).toEqual([]);
+      expect(errs).toEqual([]);
+      expect(c.getAircraft()).toEqual([]);
+      // (the source may try its next provider after a failure; the controller must not poll again)
+      expect(fetchImpl.mock.calls.length).toBeLessThanOrEqual(kind === 'ok' ? 1 : 3);
+    }
+  });
+});

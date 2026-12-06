@@ -48,6 +48,8 @@ export function createAircraftController(opts: ControllerOptions): AircraftContr
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
   let inflight = false;
+  // Bumped on every stop(); results of fetches started in an older generation are dropped.
+  let generation = 0;
   let latest: Aircraft[] = [];
   // First poll is allowed immediately.
   let noObserverRetryMs = 2000;
@@ -72,16 +74,20 @@ export function createAircraftController(opts: ControllerOptions): AircraftContr
     const wait = source.nextAllowedAt() - now();
     if (wait > 0) return schedule(wait);
     inflight = true;
+    const gen = generation;
     try {
       const res = await source.fetchNearby(obs.lat, obs.lon, radiusKm);
-      latest = res.aircraft;
-      const u = { aircraft: res.aircraft, provider: res.provider, ts: now() };
-      for (const cb of [...updateCbs]) cb(u);
+      if (gen === generation && running) {
+        latest = res.aircraft;
+        const u = { aircraft: res.aircraft, provider: res.provider, ts: now() };
+        for (const cb of [...updateCbs]) cb(u);
+      }
     } catch (e) {
-      for (const cb of [...errCbs]) cb(e);
+      if (gen === generation && running) for (const cb of [...errCbs]) cb(e);
     } finally {
-      inflight = false;
+      if (gen === generation) inflight = false;
     }
+    if (gen !== generation || !running) return;
     schedule(Math.max(source.nextAllowedAt() - now(), 1000));
   }
 
@@ -100,6 +106,8 @@ export function createAircraftController(opts: ControllerOptions): AircraftContr
     },
     stop() {
       running = false;
+      generation++;
+      inflight = false;
       clear();
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis);
     },
