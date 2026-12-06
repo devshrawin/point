@@ -1,0 +1,157 @@
+// Client for POST {proxy}/identify: frame capture (object-fit: cover aware) + typed request/errors.
+
+import type { IdentifyContext } from './context';
+
+export interface IdentifyResult {
+  name: string | null;
+  kind: string | null;
+  /** 0..1 */
+  confidence: number;
+  summary: string;
+  facts: string[];
+  usedContext: string[];
+}
+
+export type IdentifyErrorKind = 'no-proxy' | 'capture' | 'network' | 'rate-limited' | 'upstream' | 'aborted';
+
+export class IdentifyError extends Error {
+  readonly kind: IdentifyErrorKind;
+  readonly status?: number;
+  /** Seconds, for kind === 'rate-limited'. */
+  readonly retryAfterSec?: number;
+  constructor(kind: IdentifyErrorKind, message: string, extra: { status?: number; retryAfterSec?: number } = {}) {
+    super(message);
+    this.name = 'IdentifyError';
+    this.kind = kind;
+    this.status = extra.status;
+    this.retryAfterSec = extra.retryAfterSec;
+  }
+}
+
+export interface Pane {
+  width: number;
+  height: number;
+}
+
+export const MAX_SIDE = 1024;
+export const JPEG_QUALITY = 0.8;
+
+/** Source rectangle (in video pixels) visible under `object-fit: cover` in a pane. */
+export function coverCrop(vw: number, vh: number, pane: Pane): { sx: number; sy: number; sw: number; sh: number } {
+  if (!(vw > 0 && vh > 0 && pane.width > 0 && pane.height > 0)) return { sx: 0, sy: 0, sw: vw, sh: vh };
+  const scale = Math.max(pane.width / vw, pane.height / vh);
+  const sw = Math.min(vw, pane.width / scale);
+  const sh = Math.min(vh, pane.height / scale);
+  return { sx: (vw - sw) / 2, sy: (vh - sh) / 2, sw, sh };
+}
+
+/** Output size with the long side capped at MAX_SIDE (never upscales). */
+export function fitMax(w: number, h: number, max = MAX_SIDE): { width: number; height: number } {
+  const k = Math.min(1, max / Math.max(w, h));
+  return { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) };
+}
+
+/** Grabs the visible part of the video as base64 JPEG (no data: prefix). */
+export function captureFrame(video: HTMLVideoElement, pane?: Pane): string {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) throw new IdentifyError('capture', 'camera not ready');
+  const { sx, sy, sw, sh } = coverCrop(vw, vh, pane ?? { width: vw, height: vh });
+  const { width, height } = fitMax(sw, sh);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const g = canvas.getContext('2d');
+  if (!g) throw new IdentifyError('capture', 'canvas unavailable');
+  g.drawImage(video, sx, sy, sw, sh, 0, 0, width, height);
+  const url = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+  const comma = url.indexOf(',');
+  if (!url.startsWith('data:image/jpeg') || comma < 0) throw new IdentifyError('capture', 'JPEG encoding failed');
+  return url.slice(comma + 1);
+}
+
+export function identifyUrl(proxyUrl: string): string {
+  const base = proxyUrl.trim().replace(/\/+$/, '');
+  return base.endsWith('/identify') ? base : `${base}/identify`;
+}
+
+export interface IdentifyOptions {
+  proxyUrl: string | null | undefined;
+  context: IdentifyContext;
+  /** Camera element; used unless `image` is given. */
+  video?: HTMLVideoElement;
+  /** Visible pane size for the object-fit: cover crop. Defaults to the full frame. */
+  pane?: Pane;
+  /** Pre-encoded base64 JPEG (skips capture). */
+  image?: string;
+  signal?: AbortSignal;
+  /** Injectable for tests. */
+  fetch?: typeof fetch;
+}
+
+function parseResult(o: unknown): IdentifyResult | null {
+  if (!o || typeof o !== 'object') return null;
+  const r = o as Record<string, unknown>;
+  if (typeof r.summary !== 'string') return null;
+  const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const conf = Number(r.confidence);
+  return {
+    name: typeof r.name === 'string' && r.name ? r.name : null,
+    kind: typeof r.kind === 'string' && r.kind ? r.kind : null,
+    confidence: Number.isFinite(conf) ? Math.min(1, Math.max(0, conf)) : 0,
+    summary: r.summary,
+    facts: strs(r.facts),
+    usedContext: strs(r.usedContext),
+  };
+}
+
+export async function identifyTarget(opts: IdentifyOptions): Promise<IdentifyResult> {
+  if (!opts.proxyUrl?.trim()) throw new IdentifyError('no-proxy', 'No identify proxy URL configured');
+  let image = opts.image;
+  if (!image) {
+    if (!opts.video) throw new IdentifyError('capture', 'no video element');
+    image = captureFrame(opts.video, opts.pane);
+  }
+  const doFetch = opts.fetch ?? fetch;
+  let res: Response;
+  try {
+    res = await doFetch(identifyUrl(opts.proxyUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ image, context: opts.context }),
+      signal: opts.signal,
+    });
+  } catch (e) {
+    if (opts.signal?.aborted || (e as { name?: string })?.name === 'AbortError') {
+      throw new IdentifyError('aborted', 'Request cancelled');
+    }
+    throw new IdentifyError('network', 'Could not reach the identify proxy');
+  }
+
+  if (res.status === 429) {
+    const ra = Number(res.headers.get('Retry-After'));
+    throw new IdentifyError('rate-limited', 'Too many requests, try again shortly', {
+      status: 429,
+      retryAfterSec: Number.isFinite(ra) && ra > 0 ? ra : 10,
+    });
+  }
+  if (!res.ok) {
+    let msg = `Identify failed (${res.status})`;
+    try {
+      const j = (await res.json()) as { error?: unknown };
+      if (typeof j?.error === 'string') msg = j.error;
+    } catch {
+      /* keep default */
+    }
+    throw new IdentifyError('upstream', msg, { status: res.status });
+  }
+  let json: unknown;
+  try {
+    json = await res.json();
+  } catch {
+    throw new IdentifyError('upstream', 'Invalid response from proxy', { status: res.status });
+  }
+  const result = parseResult(json);
+  if (!result) throw new IdentifyError('upstream', 'Unexpected response from proxy', { status: res.status });
+  return result;
+}

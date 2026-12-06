@@ -1,0 +1,65 @@
+import { describe, expect, it, vi } from 'vitest';
+import { coverCrop, fitMax, identifyTarget, identifyUrl, IdentifyError } from './identify';
+import type { IdentifyContext } from './context';
+
+const context: IdentifyContext = { user: { lat: 1, lon: 2 }, pois: [], localTime: 'now' };
+const ok = { name: 'X', kind: 'tower', confidence: 0.7, summary: 's', facts: ['f'], usedContext: ['heading'] };
+const run = (fetch: typeof globalThis.fetch, extra = {}) =>
+  identifyTarget({ proxyUrl: 'https://w.dev/', image: 'QUJD', context, fetch, ...extra });
+const kind = async (p: Promise<unknown>) => p.then(() => null, (e: IdentifyError) => e);
+
+describe('geometry', () => {
+  it('coverCrop centres and crops the long axis', () => {
+    // 1600x1200 video in a tall 300x600 pane: height fits, width is cropped
+    const c = coverCrop(1600, 1200, { width: 300, height: 600 });
+    expect(c.sh).toBeCloseTo(1200);
+    expect(c.sw).toBeCloseTo(600);
+    expect(c.sx).toBeCloseTo(500);
+    expect(c.sy).toBeCloseTo(0);
+  });
+  it('fitMax caps the long side without upscaling', () => {
+    expect(fitMax(2000, 1000)).toEqual({ width: 1024, height: 512 });
+    expect(fitMax(500, 300)).toEqual({ width: 500, height: 300 });
+  });
+  it('identifyUrl', () => {
+    expect(identifyUrl('https://w.dev/')).toBe('https://w.dev/identify');
+    expect(identifyUrl('https://w.dev/identify')).toBe('https://w.dev/identify');
+  });
+});
+
+describe('identifyTarget', () => {
+  it('posts JSON and returns the typed result', async () => {
+    const f = vi.fn(async () => Response.json(ok));
+    expect(await run(f as never)).toEqual(ok);
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://w.dev/identify');
+    expect(JSON.parse(init.body as string)).toEqual({ image: 'QUJD', context });
+  });
+  it('no-proxy', async () => {
+    const e = await kind(identifyTarget({ proxyUrl: '', image: 'x', context }));
+    expect(e?.kind).toBe('no-proxy');
+  });
+  it('network', async () => {
+    const e = await kind(run((async () => { throw new TypeError('fail'); }) as never));
+    expect(e?.kind).toBe('network');
+  });
+  it('aborted', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const e = await kind(run((async () => { throw new DOMException('x', 'AbortError'); }) as never, { signal: ac.signal }));
+    expect(e?.kind).toBe('aborted');
+  });
+  it('rate-limited with Retry-After', async () => {
+    const e = await kind(run((async () => new Response('{}', { status: 429, headers: { 'Retry-After': '7' } })) as never));
+    expect(e?.kind).toBe('rate-limited');
+    expect(e?.retryAfterSec).toBe(7);
+  });
+  it('upstream with message and status', async () => {
+    const e = await kind(run((async () => Response.json({ error: 'upstream timeout' }, { status: 502 })) as never));
+    expect(e).toMatchObject({ kind: 'upstream', status: 502, message: 'upstream timeout' });
+  });
+  it('upstream on malformed success body', async () => {
+    const e = await kind(run((async () => Response.json({ nope: 1 })) as never));
+    expect(e?.kind).toBe('upstream');
+  });
+});
