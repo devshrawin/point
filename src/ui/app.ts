@@ -646,8 +646,9 @@ export function mountApp(root: HTMLElement): void {
               },
             }
           : {}),
-        heading: cp?.heading ?? o.heading ?? 0,
-        pitch: cp?.pitch ?? o.pitch ?? 0,
+        heading: cp?.heading ?? o.heading ?? NaN,
+        pitch: cp?.pitch ?? o.pitch ?? NaN,
+        headingUnreliable: !cp || cp.headingUnreliable || o.needsCalibration || o.accuracyDeg > 30,
         time: Date.now(),
       },
     }, gallery).catch((e: unknown) => {
