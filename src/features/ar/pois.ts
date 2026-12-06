@@ -118,7 +118,9 @@ export interface PoiServiceOptions {
   ttlMs?: number;
   minIntervalMs?: number;
   now?: () => number;
-  storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+  storage?: (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'removeItem' | 'key' | 'length'>>) | null;
+  /** Max cached cells kept in localStorage (LRU). Default 20. */
+  maxStoredCells?: number;
   /** Grid cell in degrees latitude (~2 km). */
   gridDeg?: number;
 }
@@ -129,6 +131,21 @@ interface CacheEntry {
   at: number;
   pois: Poi[];
 }
+
+/** localStorage index: cell key → last-used timestamp (also the write time, for TTL). */
+const INDEX_KEY = STORAGE_PREFIX + '__index';
+const MAX_STORED_CELLS = 20;
+
+type Tuple = [string, string, PoiKind, number, number, number | null, number | null, string | null];
+const r5 = (n: number): number => Math.round(n * 1e5) / 1e5;
+const packPoi = (p: Poi): Tuple => [p.id, p.name, p.kind, r5(p.lat), r5(p.lon), p.elev ?? null, p.heightAboveGround ?? null, p.subtype ?? null];
+const unpackPoi = (t: Tuple): Poi => {
+  const p: Poi = { id: t[0], name: t[1], kind: t[2], lat: t[3], lon: t[4] };
+  if (t[5] !== null) p.elev = t[5];
+  if (t[6] !== null) p.heightAboveGround = t[6];
+  if (t[7] !== null) p.subtype = t[7];
+  return p;
+};
 
 export interface PoiService {
   /** Resolves POIs around the point; falls back to cached/empty when rate limited or offline. */
@@ -159,19 +176,82 @@ export function createPoiService(opts: PoiServiceOptions = {}): PoiService {
     return `${gl}:${Math.round(lon / lonGrid)}`;
   };
 
+  type Store = NonNullable<PoiServiceOptions['storage']>;
+  const maxCells = opts.maxStoredCells ?? MAX_STORED_CELLS;
+
+  const readIndex = (st: Store): Record<string, number> => {
+    try {
+      const raw = st.getItem(INDEX_KEY);
+      const v = raw ? (JSON.parse(raw) as unknown) : null;
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, number>;
+    } catch {
+      /* ignore */
+    }
+    return {};
+  };
   const readStore = (key: string): CacheEntry | undefined => {
     try {
       const raw = storage?.getItem(STORAGE_PREFIX + key);
-      return raw ? (JSON.parse(raw) as CacheEntry) : undefined;
+      if (!raw) return undefined;
+      const v = JSON.parse(raw) as { at?: unknown; p?: Tuple[]; pois?: Poi[] };
+      if (typeof v.at !== 'number') return undefined;
+      if (Array.isArray(v.p)) return { at: v.at, pois: v.p.map(unpackPoi) };
+      if (Array.isArray(v.pois)) return { at: v.at, pois: v.pois };
     } catch {
-      return undefined;
+      /* corrupt */
+    }
+    return undefined;
+  };
+  const purgeAll = (st: Store): void => {
+    try {
+      const keys: string[] = [];
+      if (typeof st.length === 'number' && st.key) {
+        for (let i = 0; i < st.length; i++) {
+          const k = st.key(i);
+          if (k?.startsWith(STORAGE_PREFIX)) keys.push(k);
+        }
+      }
+      for (const k of Object.keys(readIndex(st))) keys.push(STORAGE_PREFIX + k);
+      keys.push(INDEX_KEY);
+      for (const k of keys) st.removeItem?.(k);
+    } catch {
+      /* ignore */
     }
   };
   const writeStore = (key: string, e: CacheEntry): void => {
+    const st = storage;
+    if (!st) return;
+    const attempt = (): void => {
+      const idx = readIndex(st);
+      const t = now();
+      idx[key] = e.at;
+      // Evict expired, then least-recently-written beyond the cap.
+      for (const k of Object.keys(idx)) {
+        if (k !== key && t - idx[k] >= ttl) {
+          st.removeItem?.(STORAGE_PREFIX + k);
+          delete idx[k];
+        }
+      }
+      const keys = Object.keys(idx).sort((a, b) => idx[a] - idx[b]);
+      while (keys.length > maxCells) {
+        const k = keys.shift() as string;
+        if (k === key) continue;
+        st.removeItem?.(STORAGE_PREFIX + k);
+        delete idx[k];
+      }
+      st.setItem(STORAGE_PREFIX + key, JSON.stringify({ at: e.at, p: e.pois.map(packPoi) }));
+      st.setItem(INDEX_KEY, JSON.stringify(idx));
+    };
     try {
-      storage?.setItem(STORAGE_PREFIX + key, JSON.stringify(e));
+      attempt();
     } catch {
-      /* quota */
+      // Quota: purge everything we own and retry once.
+      purgeAll(st);
+      try {
+        attempt();
+      } catch {
+        /* give up silently; mem cache still works */
+      }
     }
   };
 

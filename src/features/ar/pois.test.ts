@@ -69,4 +69,40 @@ describe('createPoiService', () => {
     const s = createPoiService({ fetcher: async () => { throw new Error('x'); }, storage: store() });
     expect(await s.getPois(1, 1)).toEqual([]);
   });
+  describe('storage eviction', () => {
+    const mk = (limit = Infinity) => {
+      const data = new Map<string, string>();
+      return {
+        data,
+        get length() { return data.size; },
+        key: (i: number) => [...data.keys()][i] ?? null,
+        getItem: (k: string) => data.get(k) ?? null,
+        removeItem: (k: string) => void data.delete(k),
+        setItem(k: string, v: string) {
+          let total = v.length;
+          for (const [kk, vv] of data) if (kk !== k) total += vv.length;
+          if (total > limit) throw new DOMException('q', 'QuotaExceededError');
+          data.set(k, v);
+        },
+      };
+    };
+    it('keeps at most N cells, evicting oldest', async () => {
+      let t = 0;
+      const st = mk();
+      const s = createPoiService({ fetcher: async () => fixture, now: () => (t += 60000), storage: st, minIntervalMs: 0, maxStoredCells: 3 });
+      for (let i = 0; i < 6; i++) await s.getPois(10 + i, 5);
+      const cells = Object.keys(JSON.parse(st.data.get('pt-ar-pois:__index') as string));
+      expect(cells.length).toBe(3);
+      expect([...st.data.keys()].filter((k) => !k.endsWith('__index')).length).toBe(3);
+    });
+    it('purges and retries once on quota', async () => {
+      const st = mk(1500);
+      st.data.set('pt-ar-pois:junk', 'y'.repeat(1400));
+      const s = createPoiService({ fetcher: async () => fixture, now: () => 1, storage: st });
+      await s.getPois(46, 8);
+      expect(st.data.has('pt-ar-pois:junk')).toBe(false);
+      const s2 = createPoiService({ fetcher: vi.fn(async () => fixture), now: () => 2, storage: st });
+      expect((await s2.getPois(46, 8)).length).toBe(6);
+    });
+  });
 });

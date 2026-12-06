@@ -8,11 +8,14 @@ const UPSTREAMS = [
   (lat, lon, nm) => `https://opendata.adsb.fi/api/v2/lat/${lat}/lon/${lon}/dist/${nm}`,
 ];
 
-const CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
-  'Access-Control-Max-Age': '86400',
-};
+function corsFor(origin) {
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Max-Age': '86400',
+    ...(origin === '*' ? {} : { Vary: 'Origin' }),
+  };
+}
 
 function num(v, min, max) {
   const n = Number(v);
@@ -20,7 +23,20 @@ function num(v, min, max) {
 }
 
 export default {
-  async fetch(req) {
+  async fetch(req, env) {
+    // Optional allowlist: ALLOWED_ORIGINS="https://a.example,https://b.example". Unset → '*'.
+    const allowed = (env?.ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean);
+    let CORS = corsFor('*');
+    if (allowed.length) {
+      const origin = req.headers.get('Origin');
+      if (!origin || !allowed.includes(origin)) {
+        return new Response('origin not allowed', { status: 403, headers: { Vary: 'Origin' } });
+      }
+      CORS = corsFor(origin);
+    }
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     if (req.method !== 'GET') return new Response('method not allowed', { status: 405, headers: CORS });
 
@@ -34,6 +50,8 @@ export default {
     // Round to ~1 km so nearby users share the edge cache.
     const la = lat.toFixed(2), lo = lon.toFixed(2), d = Math.round(nm);
 
+    let retryAfter = null;
+    let all429 = true;
     for (const build of UPSTREAMS) {
       try {
         const r = await fetch(build(la, lo, d), { cf: { cacheTtl: 5, cacheEverything: true } });
@@ -42,9 +60,18 @@ export default {
             headers: { ...CORS, 'content-type': 'application/json', 'cache-control': 'max-age=5' },
           });
         }
+        if (r.status === 429) retryAfter ??= r.headers.get('Retry-After');
+        else all429 = false;
       } catch {
+        all429 = false;
         /* try next upstream */
       }
+    }
+    if (all429) {
+      return new Response('upstream rate limited', {
+        status: 429,
+        headers: { ...CORS, 'Retry-After': retryAfter ?? '10' },
+      });
     }
     return new Response('upstream error', { status: 502, headers: CORS });
   },

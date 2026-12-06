@@ -17,6 +17,19 @@ VITE_AIRCRAFT_PROXY=https://point-aircraft-proxy.<you>.workers.dev npm run build
 
 or paste the URL in **Settings → Aircraft proxy URL** in the app.
 
+## Restrict origins (optional)
+
+By default the worker answers any origin (`Access-Control-Allow-Origin: *`). To restrict it,
+set `ALLOWED_ORIGINS` (comma-separated, exact origins) in `wrangler.toml`:
+
+```toml
+[vars]
+ALLOWED_ORIGINS = "https://point.example.com,http://localhost:5173"
+```
+
+Requests with a missing or non-listed `Origin` get `403`. If every upstream answers `429`,
+the worker returns `429` with the upstream `Retry-After`.
+
 Request: `GET /?lat=51.47&lon=-0.45&nm=25` → readsb-style JSON (`ac[]` from adsb.lol or
 `aircraft[]` from adsb.fi).
 

@@ -50,10 +50,33 @@ export function loadLocks(): LockedPin[] {
   return [];
 }
 
-export function saveLocks(list: LockedPin[]): void {
+/** Remove the (re-fetchable) AR POI cache to free quota. */
+function purgePoiCache(): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(list));
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith('pt-ar-pois:')) keys.push(k);
+    }
+    for (const k of keys) localStorage.removeItem(k);
   } catch {
     /* ignore */
+  }
+}
+
+/** Persist pins. Returns false if storage failed (e.g. quota) even after purging the POI cache. */
+export function saveLocks(list: LockedPin[]): boolean {
+  const json = JSON.stringify(list);
+  try {
+    localStorage.setItem(KEY, json);
+    return true;
+  } catch {
+    purgePoiCache();
+    try {
+      localStorage.setItem(KEY, json);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
