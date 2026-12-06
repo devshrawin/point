@@ -398,6 +398,7 @@ export function mountApp(root: HTMLElement): void {
     const res = await checkVisibility(eye, cands, (la, lo) => terrain.sample(la, lo, 12));
     hidden.clear();
     for (const [id, r] of res) if (!r.visible) hidden.add(id);
+    pois = [...pois]; // new identity: the AR layer skips re-rendering when pose and POI list are unchanged
     dirty = true;
   }
 

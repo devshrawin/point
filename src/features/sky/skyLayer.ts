@@ -54,6 +54,8 @@ export function createSkyLayer(container: HTMLElement): SkyLayer {
   container.appendChild(canvas);
   const ctx = canvas.getContext('2d');
   let cache: DayCache | null = null;
+  let drawnKey = '';
+  let bodies: { sec: number; lat: number; lon: number; sun: ReturnType<typeof sunPosition>; moon: ReturnType<typeof moonPosition>; ill: ReturnType<typeof moonIllumination> } | null = null;
 
   const resize = (w: number, h: number): void => {
     const dpr = window.devicePixelRatio || 1;
@@ -116,6 +118,13 @@ export function createSkyLayer(container: HTMLElement): SkyLayer {
   return {
     update(pose, camera, date) {
       if (!ctx) return;
+      // Nothing to redraw while the view hasn't moved (sun/moon move ~0.004 deg/s, so 5 s is invisible).
+      const sec = Math.floor(date.getTime() / 5000);
+      const dpr = window.devicePixelRatio || 1;
+      const q = (v: number): number => Math.round(v * 50);
+      const drawKey = `${q(pose.heading)}|${q(pose.pitch)}|${q(pose.roll)}|${pose.lat}|${pose.lon}|${camera.width}|${camera.height}|${camera.hfovDeg}|${dpr}|${sec}`;
+      if (drawKey === drawnKey) return;
+      drawnKey = drawKey;
       resize(camera.width, camera.height);
       ctx.clearRect(0, 0, camera.width, camera.height);
 
@@ -166,7 +175,10 @@ export function createSkyLayer(container: HTMLElement): SkyLayer {
       }
 
       // Sun marker.
-      const sun = sunPosition(date, pose.lat, pose.lon);
+      if (!bodies || bodies.sec !== sec || bodies.lat !== pose.lat || bodies.lon !== pose.lon) {
+        bodies = { sec, lat: pose.lat, lon: pose.lon, sun: sunPosition(date, pose.lat, pose.lon), moon: moonPosition(date, pose.lat, pose.lon), ill: moonIllumination(date) };
+      }
+      const sun = bodies.sun;
       const ss = proj(sun.azimuth, sun.altitude);
       const sunDim = sun.altitude < -0.8;
       if (ss.onScreen) {
@@ -192,10 +204,10 @@ export function createSkyLayer(container: HTMLElement): SkyLayer {
       }
 
       // Moon marker.
-      const moon = moonPosition(date, pose.lat, pose.lon);
+      const moon = bodies.moon;
       const ms = proj(moon.azimuth, moon.altitude);
       if (ms.onScreen) {
-        const ill = moonIllumination(date);
+        const ill = bodies.ill;
         drawMoon(ctx, ms.x, ms.y, ill.fraction, ill.waxing, moon.altitude < -0.8);
       } else if (moon.altitude > 0) {
         edgeArrow(ctx, camera, pose, moon.azimuth, moon.altitude, 'rgba(220,230,255,0.9)');

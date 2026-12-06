@@ -63,6 +63,8 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
   let onSelect: ((poi: Poi) => void) | null = null;
   let pending: { pose: ArPose; camera: ArCamera; pois: Poi[] } | null = null;
   let raf = 0;
+  let lastKey = '';
+  let lastPois: Poi[] | null = null;
   let destroyed = false;
 
   const schedule = (): void => {
@@ -167,7 +169,14 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
 
   return {
     update(pose, camera, pois) {
+      // Same view and same POI list as the last render: nothing can have moved, skip projection + declutter.
+      const q = (v: number): number => Math.round(v * 50);
+      const key = `${q(pose.heading)}|${q(pose.pitch)}|${q(pose.roll)}|${pose.lat}|${pose.lon}|${pose.eyeElev}|${camera.width}|${camera.height}|${camera.hfovDeg}`;
+      const same = key === lastKey && pois === lastPois && !raf;
       pending = { pose, camera, pois };
+      if (same) return;
+      lastKey = key;
+      lastPois = pois;
       schedule();
     },
     setOnSelect(cb) {

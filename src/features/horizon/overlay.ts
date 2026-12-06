@@ -84,11 +84,19 @@ export function createHorizonOverlay(container: HTMLElement): HorizonOverlay {
   canvas.className = 'pt-hz-overlay';
   container.appendChild(canvas);
   const ctx = canvas.getContext('2d');
+  let drawnKey = '';
+  let drawnHorizon: HorizonProfile | null = null;
 
   return {
     update(pose, camera, horizon) {
       if (!ctx) return;
       const dpr = window.devicePixelRatio || 1;
+      // Skip the 720-point reprojection + double stroke when the view is unchanged (0.02 deg quantisation).
+      const q = (v: number): number => Math.round(v * 50);
+      const key = `${q(pose.heading)}|${q(pose.pitch)}|${q(pose.roll)}|${camera.width}|${camera.height}|${camera.hfovDeg}|${dpr}`;
+      if (key === drawnKey && horizon === drawnHorizon) return;
+      drawnKey = key;
+      drawnHorizon = horizon;
       const pw = Math.round(camera.width * dpr);
       const ph = Math.round(camera.height * dpr);
       if (canvas.width !== pw || canvas.height !== ph) {

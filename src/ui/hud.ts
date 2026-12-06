@@ -77,6 +77,16 @@ export class Hud {
   );
   private bannerDismissed = false;
   fov = 53;
+  /** Last values written to the DOM: skip no-op writes (each textContent write replaces a text node and dirties layout). */
+  private readonly shown = new Map<Node, string>();
+  private lastTape = { heading: NaN, w: 0, h: 0, dpr: 0, fov: 0 };
+  private tapeCtx: CanvasRenderingContext2D | null = null;
+
+  private setText(node: HTMLElement, v: string): void {
+    if (this.shown.get(node) === v) return;
+    this.shown.set(node, v);
+    node.textContent = v;
+  }
 
   constructor() {
     this.root = el(
@@ -100,14 +110,15 @@ export class Hud {
   }
 
   update(o: OrientationState, t: UiTarget | null, haveFix: boolean): void {
-    this.heading.textContent = o.heading === null ? '---' : `${Math.round(o.heading)}° ${compassPoint(o.heading)}`;
-    this.pitch.textContent = o.pitch === null ? '---' : `${signed(o.pitch)}°`;
-    this.acc.textContent = `±${Math.round(o.accuracyDeg)}°${o.source === 'manual' ? ' (manual)' : ''}`;
+    this.setText(this.heading, o.heading === null ? '---' : `${Math.round(o.heading)}° ${compassPoint(o.heading)}`);
+    this.setText(this.pitch, o.pitch === null ? '---' : `${signed(o.pitch)}°`);
+    this.setText(this.acc, `±${Math.round(o.accuracyDeg)}°${o.source === 'manual' ? ' (manual)' : ''}`);
     const d = this.describe(o, t, haveFix);
-    this.targetMain.textContent = d.main;
-    this.targetRange.textContent = d.range ? ` ${d.range}` : '';
-    this.targetSub.textContent = d.sub;
-    this.target.dataset.method = t?.method ?? 'waiting';
+    this.setText(this.targetMain, d.main);
+    this.setText(this.targetRange, d.range ? ` ${d.range}` : '');
+    this.setText(this.targetSub, d.sub);
+    const method = t?.method ?? 'waiting';
+    if (this.target.dataset.method !== method) this.target.dataset.method = method;
     const calib = o.needsCalibration || (o.accuracyDeg > 20 && o.source !== 'manual');
     const warn = calib
       ? 'Move phone in a figure-8'
@@ -115,7 +126,7 @@ export class Hud {
         ? `Heading frozen: aim ${o.pitch > 0 ? 'lower' : 'higher'} (phone is nearly vertical)`
       : '';
     if (!warn) this.bannerDismissed = false; // re-arm once the condition clears
-    this.bannerText.textContent = calib ? `Move phone in a figure-8 (compass ±${Math.round(o.accuracyDeg)}°)` : warn;
+    this.setText(this.bannerText, calib ? `Move phone in a figure-8 (compass ±${Math.round(o.accuracyDeg)}°)` : warn);
     this.bannerFig.classList.toggle('hidden', !calib);
     this.banner.classList.toggle('hidden', !warn || this.bannerDismissed);
     this.drawTape(o.heading);
@@ -144,11 +155,16 @@ export class Hud {
     const w = c.clientWidth;
     const h = c.clientHeight;
     if (!w || !h) return;
+    // Redraw only when the tape would look different (0.1 deg is far below a pixel at any FOV).
+    const hq = heading === null ? NaN : Math.round(heading * 10);
+    const lt = this.lastTape;
+    if (Object.is(lt.heading, hq) && lt.w === w && lt.h === h && lt.dpr === dpr && lt.fov === this.fov) return;
+    this.lastTape = { heading: hq, w, h, dpr, fov: this.fov };
     if (c.width !== Math.round(w * dpr)) {
       c.width = Math.round(w * dpr);
       c.height = Math.round(h * dpr);
     }
-    const g = c.getContext('2d')!;
+    const g = (this.tapeCtx ??= c.getContext('2d')!);
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
     g.fillStyle = 'rgba(8,12,18,0.55)';

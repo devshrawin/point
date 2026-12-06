@@ -69,7 +69,7 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
   let selectedId: string | null = null;
   let current = new Map<string, Aircraft>();
   const labels = new Map<string, LabelEl>();
-  const edges: { el: HTMLDivElement; arrow: HTMLElement; txt: HTMLElement }[] = [];
+  const edges: { el: HTMLDivElement; arrow: HTMLElement; txt: HTMLElement; label: string; width: number }[] = [];
   let card: HTMLDivElement | null = null;
   let lastNow = Date.now();
 
@@ -163,7 +163,7 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
     const txt = document.createElement('b');
     el.append(arrow, txt);
     root.appendChild(el);
-    e = { el, arrow, txt };
+    e = { el, arrow, txt, label: '', width: -1 };
     edges[i] = e;
     return e;
   }
@@ -196,10 +196,12 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
       const l = getLabel(a.id);
       l.el.style.display = '';
       l.el.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px) translate(-50%,-100%)`;
-      l.el.classList.toggle('pt-air-sel', a.id === selectedId);
+      const sel = a.id === selectedId;
+      if (l.el.classList.contains('pt-air-sel') !== sel) l.el.classList.toggle('pt-air-sel', sel);
       const name = a.callsign ?? a.id.toUpperCase();
       if (l.name.textContent !== name) l.name.textContent = name;
-      l.sub.textContent = `${fmtAlt(a.altM)} · ${fmtDist(g.groundDist)}`;
+      const sub = `${fmtAlt(a.altM)} · ${fmtDist(g.groundDist)}`;
+      if (l.sub.textContent !== sub) l.sub.textContent = sub;
       if (a.trackDeg !== undefined) {
         // ➤ points right (east); rotate so it points along track relative to screen-up (approx. heading-up).
         l.arrow.style.transform = `rotate(${(a.trackDeg - pose.heading - 90).toFixed(0)}deg)`;
@@ -226,9 +228,16 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
       e.el.style.display = '';
       e.el.style.transform = `translate(${pt.x.toFixed(1)}px,${pt.y.toFixed(1)}px)`;
       e.arrow.style.transform = `rotate(${((it.p.screenAngle * 180) / Math.PI).toFixed(0)}deg)`;
-      e.txt.textContent = `${it.a.callsign ?? it.a.id.toUpperCase()} ${fmtDist(it.g.groundDist)}`;
+      const label = `${it.a.callsign ?? it.a.id.toUpperCase()} ${fmtDist(it.g.groundDist)}`;
+      if (e.label !== label) {
+        e.label = label;
+        e.txt.textContent = label;
+        e.width = -1; // re-measure lazily
+      }
       // Keep the text label fully inside the pane (the arrow itself stays on the edge).
-      const hw = e.txt.offsetWidth / 2;
+      // offsetWidth forces a synchronous layout, so only measure after the text changed.
+      if (e.width < 0) e.width = e.txt.offsetWidth;
+      const hw = e.width / 2;
       const cx = Math.max(hw + 6, Math.min(cam.width - hw - 6, pt.x));
       e.txt.style.transform = `translateX(calc(-50% + ${(cx - pt.x).toFixed(1)}px))`;
       const below = pt.y < cam.height / 2;

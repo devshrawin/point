@@ -43,6 +43,8 @@ export class PointMap {
   private pending: (() => void)[] = [];
   private onFollowChange: (following: boolean) => void = () => undefined;
   private lastUser: LatLon | null = null;
+  private posKey = '';
+  private lastCenter = '';
   private zoomBucket = 0;
   private shotTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -139,8 +141,16 @@ export class PointMap {
     else this.pending.push(fn);
   }
 
+  /** Last payload per source: setData re-tiles the whole source in the worker, so skip identical updates. */
+  private readonly sent = new Map<string, string>();
+
   private setData(id: string, data: FC): void {
-    (this.map.getSource(id) as GeoJSONSource | undefined)?.setData(data);
+    const key = JSON.stringify(data);
+    if (this.sent.get(id) === key) return;
+    const src = this.map.getSource(id) as GeoJSONSource | undefined;
+    if (!src) return;
+    this.sent.set(id, key);
+    src.setData(data);
   }
 
   onFollow(fn: (following: boolean) => void): void {
@@ -176,11 +186,16 @@ export class PointMap {
     if (!user) return;
     const firstFix = this.lastUser === null;
     this.lastUser = user;
-    this.setData('user', { type: 'FeatureCollection', features: [point(user)] });
-    this.setData('accuracy', {
-      type: 'FeatureCollection',
-      features: [{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [arc(user, 0, 360, Math.max(v.accuracyM, 3))] } }],
-    });
+    const posKey = `${user.lat},${user.lon},${v.accuracyM}`;
+    if (posKey !== this.posKey) {
+      // Position only changes on GPS fixes: don't rebuild the 120-point accuracy ring on every heading tick.
+      this.posKey = posKey;
+      this.setData('user', { type: 'FeatureCollection', features: [point(user)] });
+      this.setData('accuracy', {
+        type: 'FeatureCollection',
+        features: [{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [arc(user, 0, 360, Math.max(v.accuracyM, 3))] } }],
+      });
+    }
 
     const reach = v.target ? v.target.pos : null;
     const lineLen = reach ? Math.max(1, haversineApprox(user, reach)) : SKY_LINE_M;
@@ -216,7 +231,8 @@ export class PointMap {
       } else if (bucket !== this.zoomBucket) {
         this.zoomBucket = bucket;
         this.map.easeTo({ ...opts, zoom, duration: 400 });
-      } else {
+      } else if (posKey !== this.lastCenter) {
+        this.lastCenter = posKey;
         this.map.easeTo({ ...opts, duration: 250 });
       }
     }
