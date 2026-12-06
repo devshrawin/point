@@ -41,7 +41,7 @@ body { position: fixed; inset: 0; overflow: hidden; touch-action: manipulation; 
 .view-map .pane-camera, .view-camera .pane-map { flex: 0 0 0; height: 0; }
 .view-map .pane-map, .view-camera .pane-camera { flex: 1 1 0; }
 .camera { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #0a0d12; }
-.map { position: absolute; inset: 0; }
+.pane-map .map { position: absolute; inset: 0; width: 100%; height: 100%; }
 .recenter { position: absolute; right: calc(var(--sar) + 10px); bottom: calc(var(--sab) + 28px); z-index: 2; }
 
 .toolbar { flex: none; background: rgba(8, 12, 18, 0.92); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 6px calc(var(--sar) + 8px) 6px calc(var(--sal) + 8px); z-index: 3; }

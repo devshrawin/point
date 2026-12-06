@@ -195,8 +195,8 @@ export function mountApp(root: HTMLElement): void {
   async function onStart(): Promise<void> {
     // Permission request must run inside the click handler's gesture, before any other await.
     const perm = await orientation.requestPermission();
-    if (perm === 'denied') toast('Motion & orientation permission denied. Reload and allow it, or use debug mode (?debug=1).', 'error', 8000);
-    if (perm === 'unsupported') toast('Device orientation is not supported here', 'warn');
+    if (perm === 'denied' && !debug) toast('Motion & orientation permission denied. Reload and allow it, or use debug mode (?debug=1).', 'error', 8000);
+    if (perm === 'unsupported' && !debug) toast('Device orientation is not supported here', 'warn');
     orientation.start();
     geo.start();
 

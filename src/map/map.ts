@@ -183,12 +183,12 @@ export class PointMap {
     }
   }
 
-  /** Zoom at which a circle of radius `dist` around the user fits the smaller map dimension. */
+  /** (MapLibre uses 512 px tiles.) Zoom at which a circle of radius `dist` around the user fits the smaller map dimension. */
   private zoomToFit(user: LatLon, dist: number): number {
     const c = this.map.getContainer();
     const half = Math.max(80, Math.min(c.clientWidth, c.clientHeight) / 2) * 0.85;
     const mpp = Math.max(dist, 30) / half;
-    const z = Math.log2((156543.03 * Math.cos((user.lat * Math.PI) / 180)) / mpp);
+    const z = Math.log2((78271.52 * Math.cos((user.lat * Math.PI) / 180)) / mpp);
     return Math.max(3, Math.min(17, z));
   }
 

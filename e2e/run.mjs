@@ -213,7 +213,7 @@ try {
 
     await page.locator('[data-testid="mode-toggle"]').click();
     await setRange(page, 'manual-slider', 500); // ~707 m
-    await page.waitForFunction(() => /manual/.test(document.querySelector('[data-testid="hud-target"]').textContent));
+    await page.waitForFunction(() => /^7\d\d m · manual/.test(document.querySelector('[data-testid="hud-target"]').textContent));
     assert.match(await text(page, 'hud-target'), /^7\d\d m · manual$/);
 
     await page.locator('[data-testid="view-toggle"]').click();
