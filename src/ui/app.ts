@@ -152,7 +152,7 @@ export function mountApp(root: HTMLElement): void {
   orientation.settings = orientationSettings();
 
   // ---- DOM ----
-  const video = el('video', { class: 'camera', playsinline: true, muted: true, autoplay: true, 'data-testid': 'camera' });
+  const video = el('video', { class: 'camera', playsinline: true, muted: true, autoplay: true, 'data-testid': 'camera', 'aria-label': 'Live camera view' });
   video.muted = true;
   const updateFov = (): void => {
     hfov = effectiveHfov(settings.fov, video.videoWidth, video.videoHeight, camW, camH);
@@ -161,7 +161,7 @@ export function mountApp(root: HTMLElement): void {
   };
   video.addEventListener('loadedmetadata', updateFov);
   video.addEventListener('resize', updateFov);
-  const cameraPane = el('div', { class: 'pane pane-camera' }, video);
+  const cameraPane = el('div', { class: 'pane pane-camera', role: 'region', 'aria-label': 'Camera view' }, video);
   // Layer stack over the video (lowest first): sky, skyline overlay, AR POIs, aircraft, HUD.
   const sky = createSkyLayer(cameraPane);
   const skyline = createHorizonOverlay(cameraPane);
@@ -233,16 +233,16 @@ export function mountApp(root: HTMLElement): void {
   const measureWrap = el('div', { class: 'measure-wrap hidden', 'data-testid': 'measure-wrap' });
   cameraPane.append(navCard, measureWrap);
 
-  const mapEl = el('div', { class: 'map', 'data-testid': 'map' });
-  const recenter = el('button', { class: 'btn recenter hidden', 'data-testid': 'recenter', onclick: () => map?.recenter() }, '⌖ Recenter');
+  const mapEl = el('div', { class: 'map', 'data-testid': 'map', role: 'region', 'aria-label': 'Map' });
+  const recenter = el('button', { class: 'btn recenter hidden', 'data-testid': 'recenter', 'aria-label': 'Recenter map on my position', onclick: () => map?.recenter() }, el('span', { 'aria-hidden': 'true' }, '⌖'), ' Recenter');
   const airAttrib = el('div', { class: 'air-attrib hidden', 'data-testid': 'air-attrib' }, 'Aircraft data: ', el('a', { href: 'https://adsb.lol', target: '_blank', rel: 'noopener noreferrer' }, 'adsb.lol (ODbL)'), ' / adsb.fi');
   const mapPane = el('div', { class: 'pane pane-map' }, mapEl, recenter, airAttrib);
 
-  const lockBtn = el('button', { class: 'btn primary', 'data-testid': 'lock-button', onclick: () => lock() }, '📍 Lock');
-  const modeBtn = el('button', { class: 'btn', 'data-testid': 'mode-toggle', onclick: toggleMode }, 'Auto');
-  const locksBtn = el('button', { class: 'btn', 'data-testid': 'locks-button', onclick: () => locksSheet.show() }, 'Pins ', el('span', { class: 'badge', 'data-testid': 'locks-count', text: String(locks.length) }));
-  const viewBtn = el('button', { class: 'btn', 'data-testid': 'view-toggle', onclick: cycleView }, VIEW_LABEL.split);
-  const moreBtn = el('button', { class: 'btn', 'data-testid': 'more-button', 'aria-label': 'More', onclick: () => moreSheet.show() }, '⋯');
+  const lockBtn = el('button', { class: 'btn primary', 'data-testid': 'lock-button', 'aria-label': 'Lock pin', onclick: () => lock() }, el('span', { 'aria-hidden': 'true' }, '📍'), ' Lock');
+  const modeBtn = el('button', { class: 'btn', 'data-testid': 'mode-toggle', 'aria-label': 'Distance mode: Auto', onclick: toggleMode }, 'Auto');
+  const locksBtn = el('button', { class: 'btn', 'data-testid': 'locks-button', 'aria-haspopup': 'dialog', 'aria-label': `Pins, ${locks.length} saved`, onclick: () => locksSheet.show() }, 'Pins ', el('span', { class: 'badge', 'data-testid': 'locks-count', text: String(locks.length) }));
+  const viewBtn = el('button', { class: 'btn', 'data-testid': 'view-toggle', 'aria-label': `View: ${VIEW_LABEL.split}`, onclick: cycleView }, VIEW_LABEL.split);
+  const moreBtn = el('button', { class: 'btn', 'data-testid': 'more-button', 'aria-label': 'More tools', 'aria-haspopup': 'dialog', onclick: () => moreSheet.show() }, '⋯');
 
   const manualOut = el('output', { 'data-testid': 'manual-out', text: formatDistance(manualDist) });
   const manualInput = el('input', { type: 'range', min: 0, max: 1000, step: 1, value: Math.round((1000 * Math.log(manualDist / 10)) / Math.log(5000)), 'data-testid': 'manual-slider' });
@@ -260,9 +260,9 @@ export function mountApp(root: HTMLElement): void {
   const debugPanel = debugUi.root;
   debugPanel.classList.add('hidden');
 
-  const toolbar = el('div', { class: 'toolbar' }, el('div', { class: 'toolbar-row' }, lockBtn, modeBtn, locksBtn, viewBtn, moreBtn), manualRow, debugPanel);
+  const toolbar = el('div', { class: 'toolbar', role: 'group', 'aria-label': 'Main controls' }, el('div', { class: 'toolbar-row' }, lockBtn, modeBtn, locksBtn, viewBtn, moreBtn), manualRow, debugPanel);
 
-  const rotateOverlay = el('div', { class: 'rotate-overlay hidden', 'data-testid': 'rotate-overlay' }, el('div', {}, el('div', { class: 'rotate-icon' }, '⟳'), el('p', {}, 'Rotate your phone to portrait. Point works upright only.')));
+  const rotateOverlay = el('div', { class: 'rotate-overlay hidden', 'data-testid': 'rotate-overlay', role: 'alert' }, el('div', {}, el('div', { class: 'rotate-icon', 'aria-hidden': 'true' }, '⟳'), el('p', {}, 'Rotate your phone to portrait. Point works upright only.')));
 
   // ---- sheets ----
   const settingsSheet = new SettingsSheet(
@@ -387,8 +387,8 @@ export function mountApp(root: HTMLElement): void {
 
   // POI lock/clear buttons live in the HUD readout.
   hud.actions.append(
-    el('button', { class: 'btn small primary', 'data-testid': 'poi-lock', onclick: () => lock() }, '📍 Lock as pin'),
-    el('button', { class: 'btn small', 'data-testid': 'poi-clear', onclick: () => clearPoi() }, '✕ Clear target'),
+    el('button', { class: 'btn small primary', 'data-testid': 'poi-lock', onclick: () => lock() }, el('span', { 'aria-hidden': 'true' }, '📍'), ' Lock as pin'),
+    el('button', { class: 'btn small', 'data-testid': 'poi-clear', onclick: () => clearPoi() }, el('span', { 'aria-hidden': 'true' }, '✕'), ' Clear target'),
   );
 
   const main = el('main', { class: 'main view-split hidden', 'data-testid': 'main' }, cameraPane, toolbar, mapPane);
@@ -588,6 +588,7 @@ export function mountApp(root: HTMLElement): void {
     main.classList.remove(...VIEWS.map((v) => `view-${v}`));
     main.classList.add(`view-${view}`);
     viewBtn.textContent = VIEW_LABEL[view];
+    viewBtn.setAttribute('aria-label', `View: ${VIEW_LABEL[view]}`);
     requestAnimationFrame(() => map?.resize());
     setTimeout(() => map?.resize(), 250);
   }
@@ -600,6 +601,7 @@ export function mountApp(root: HTMLElement): void {
     setPending(false);
     mode = mode === 'auto' ? 'manual' : 'auto';
     modeBtn.textContent = mode === 'auto' ? 'Auto' : 'Manual';
+    modeBtn.setAttribute('aria-label', `Distance mode: ${modeBtn.textContent}`);
     manualRow.classList.toggle('hidden', mode === 'auto');
     dirty = true;
   }
@@ -651,6 +653,7 @@ export function mountApp(root: HTMLElement): void {
     const ok = saveLocks(locks) as unknown;
     if (ok === false) toast("Couldn't save pin — storage full", 'error');
     locksBtn.querySelector('.badge')!.textContent = String(locks.length);
+    locksBtn.setAttribute('aria-label', `Pins, ${locks.length} saved`);
     map?.setLocks(locks);
   }
   function newId(): string {

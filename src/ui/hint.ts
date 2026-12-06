@@ -1,4 +1,5 @@
 import { el } from './dom';
+import { trapDialog, type DialogHandle } from './a11y';
 
 const KEY = 'point.hint.v1';
 
@@ -16,6 +17,7 @@ export function showFirstRunHint(host: HTMLElement, targets: { lock: HTMLElement
       /* ignore */
     }
     clearInterval(timer);
+    dialog?.release();
     ov.remove();
   };
   const tips: [HTMLElement, string][] = [
@@ -23,7 +25,14 @@ export function showFirstRunHint(host: HTMLElement, targets: { lock: HTMLElement
     [targets.mode, 'Auto / manual'],
     [targets.more, 'More tools'],
   ];
-  const ov = el('div', { class: 'hint', 'data-testid': 'hint', onclick: done });
+  let dialog: DialogHandle | null = null;
+  const ov = el('div', { class: 'hint', 'data-testid': 'hint', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'hint-title', 'aria-describedby': 'hint-desc', onclick: done });
+  ov.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      done();
+    }
+  });
   const place = (): void => {
     ov.querySelectorAll('.hint-tip').forEach((n, i) => {
       const r = tips[i][0].getBoundingClientRect();
@@ -36,9 +45,14 @@ export function showFirstRunHint(host: HTMLElement, targets: { lock: HTMLElement
       t.style.setProperty('--arrow-shift', `${cx - left}px`);
     });
   };
-  tips.forEach(([, label], i) => ov.append(el('div', { class: `hint-tip hint-tip-${i}` }, el('span', {}, label), el('i', {}, '↓'))));
-  ov.append(el('p', { class: 'hint-dismiss' }, 'Tap anywhere to dismiss'));
+  tips.forEach(([, label], i) => ov.append(el('div', { class: `hint-tip hint-tip-${i}` }, el('span', {}, label), el('i', { 'aria-hidden': 'true' }, '↓'))));
+  ov.append(
+    el('h2', { class: 'sr-only', id: 'hint-title' }, 'Quick tour'),
+    el('p', { class: 'sr-only', id: 'hint-desc' }, 'Lock pin saves the current target. Auto or manual switches distance mode. More tools opens the menu.'),
+    el('p', { class: 'hint-dismiss' }, 'Tap anywhere to dismiss'),
+  );
   host.append(ov);
+  dialog = trapDialog(ov, done);
   place();
   const timer = setInterval(place, 250); // toolbar moves when the debug panel appears or the view changes
 }

@@ -45,8 +45,15 @@ function figure8(): SVGSVGElement {
   anim.setAttribute('dur', '2.4s');
   anim.setAttribute('repeatCount', 'indefinite');
   anim.setAttribute('path', d);
-  dot.append(anim);
   svg.append(path, dot);
+  // SMIL ignores CSS media queries: honour prefers-reduced-motion here (dot rests on the figure).
+  const mq = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const sync = (): void => {
+    if (mq?.matches) anim.remove();
+    else dot.append(anim);
+  };
+  sync();
+  mq?.addEventListener?.('change', sync);
   return svg;
 }
 
@@ -54,14 +61,20 @@ const LABELS: Record<number, string> = { 0: 'N', 45: 'NE', 90: 'E', 135: 'SE', 1
 
 export class Hud {
   readonly root: HTMLElement;
-  private readonly tape = el('canvas', { class: 'tape', 'data-testid': 'compass-tape' });
+  private readonly tape = el('canvas', { class: 'tape', 'data-testid': 'compass-tape', 'aria-hidden': 'true' });
   private readonly heading = el('span', { 'data-testid': 'hud-heading', text: '---' });
   private readonly pitch = el('span', { 'data-testid': 'hud-pitch', text: '---' });
   private readonly acc = el('span', { 'data-testid': 'hud-acc', text: '---' });
   private readonly targetMain = el('span', { class: 'tr-main', text: 'Waiting for GPS and compass…' });
   private readonly targetRange = el('span', { class: 'tr-range' });
   private readonly targetSub = el('div', { class: 'tr-sub' });
-  private readonly target = el('div', { class: 'target-readout', 'data-testid': 'hud-target' },
+  /** Visually hidden polite live region for the target readout; written rarely (see announceTarget). */
+  private readonly targetLive = el('div', { class: 'sr-only', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-testid': 'hud-target-live' });
+  /** Visually hidden assertive region for the calibration / frozen-heading banner; written once per condition. */
+  private readonly bannerAlert = el('div', { class: 'sr-only', role: 'alert', 'data-testid': 'hud-alert' });
+  private lastAnnounce = { key: '', dist: NaN, at: -Infinity };
+  private alertKey = '';
+  private readonly target = el('div', { class: 'target-readout', role: 'group', 'aria-label': 'Target', 'data-testid': 'hud-target' },
     el('div', { class: 'tr-line' }, this.targetMain, this.targetRange),
     el('span', { class: 'tr-sep', text: ' · ' }),
     this.targetSub,
@@ -93,6 +106,8 @@ export class Hud {
       'div',
       { class: 'hud', 'data-testid': 'hud' },
       this.tape,
+      this.targetLive,
+      this.bannerAlert,
       this.banner,
       el('div', { class: 'crosshair' }),
       el(
@@ -129,7 +144,32 @@ export class Hud {
     this.setText(this.bannerText, calib ? `Move phone in a figure-8 (compass ±${Math.round(o.accuracyDeg)}°)` : warn);
     this.bannerFig.classList.toggle('hidden', !calib);
     this.banner.classList.toggle('hidden', !warn || this.bannerDismissed);
+    this.announceBanner(calib ? 'calib' : warn, !warn || this.bannerDismissed);
+    this.announceTarget(t, d);
     this.drawTape(o.heading);
+  }
+
+  /** role=alert text is set once when a condition appears (not on every accuracy change) and cleared when it goes. */
+  private announceBanner(key: string, hidden: boolean): void {
+    const k = hidden ? '' : key;
+    if (k === this.alertKey) return;
+    this.alertKey = k;
+    this.bannerAlert.textContent = k === '' ? '' : k === 'calib' ? 'Compass needs calibration. Move your phone in a figure-8.' : k;
+  }
+
+  /** Announce the target only when the method changes or distance moves by more than 5%, at most once per 2 s. */
+  private announceTarget(t: UiTarget | null, d: { main: string; range: string; sub: string }): void {
+    const method = t?.method ?? 'waiting';
+    const key = t?.method === 'poi' ? `poi:${t.name}` : method;
+    const dist = t && t.method !== 'none' ? t.distance : NaN;
+    const a = this.lastAnnounce;
+    const now = performance.now();
+    const methodChanged = key !== a.key;
+    const moved = Number.isFinite(dist) && Number.isFinite(a.dist) && Math.abs(dist - a.dist) > 0.05 * a.dist;
+    if (!methodChanged && !moved) return;
+    if (now - a.at < 2000) return; // retried on the next frame while the condition still holds
+    this.lastAnnounce = { key, dist, at: now };
+    this.targetLive.textContent = `${d.main}${d.range ? ` ${d.range}` : ''}${d.sub ? `, ${d.sub}` : ''}`;
   }
 
   private describe(o: OrientationState, t: UiTarget | null, haveFix: boolean): { main: string; range: string; sub: string } {

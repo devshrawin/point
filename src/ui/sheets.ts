@@ -2,31 +2,43 @@ import { createSunCalibrateButton, moonPath, sunPath, type PathPoint, type UiPos
 import { createHorizonStrip, skylinePeaks, sunriseText, terrainSunrise, type HorizonProfile, type HorizonStrip } from '../features/horizon';
 import type { Poi } from '../features/ar';
 import { formatDistance, el } from './dom';
+import { trapDialog, type DialogHandle } from './a11y';
 import type { LockedPin } from '../state/locks';
 import type { Settings } from '../state/settings';
+
+let sheetSeq = 0;
 
 export class Sheet {
   readonly root: HTMLElement;
   protected readonly body = el('div', { class: 'sheet-body' });
+  private dialog: DialogHandle | null = null;
+  private readonly panel: HTMLElement;
 
   constructor(title: string, testId: string) {
-    this.root = el(
-      'div',
-      { class: 'sheet hidden', 'data-testid': testId },
-      el('div', { class: 'sheet-panel' },
-        el('div', { class: 'sheet-head' },
-          el('h2', {}, title),
-          el('button', { class: 'btn', onclick: () => this.hide() }, 'Done'),
-        ),
-        this.body,
+    const titleId = `sheet-title-${++sheetSeq}`;
+    this.panel = el('div', { class: 'sheet-panel', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
+      el('div', { class: 'sheet-head' },
+        el('h2', { id: titleId }, title),
+        el('button', { class: 'btn', onclick: () => this.hide() }, 'Done'),
       ),
+      this.body,
     );
+    this.root = el('div', { class: 'sheet hidden', 'data-testid': testId }, this.panel);
   }
   show(): void {
+    const wasHidden = this.root.classList.contains('hidden');
     this.root.classList.remove('hidden');
+    if (wasHidden) this.dialog = trapDialog(this.panel, () => this.hide());
   }
   hide(): void {
     this.root.classList.add('hidden');
+    this.dialog?.release();
+    this.dialog = null;
+  }
+  /** Call after replacing the body content while open, so focus does not fall to <body>. */
+  protected refocus(): void {
+    if (this.panel.contains(document.activeElement)) return;
+    this.dialog?.refocus();
   }
 }
 
@@ -36,11 +48,12 @@ interface SliderHandle {
 }
 
 function slider(label: string, min: number, max: number, step: number, value: number, fmt: (v: number) => string, onInput: (v: number) => void, testId: string): SliderHandle {
-  const out = el('output', { text: fmt(value) });
-  const input = el('input', { type: 'range', min, max, step, value, 'data-testid': testId });
+  const out = el('output', { text: fmt(value), 'aria-hidden': 'true' });
+  const input = el('input', { type: 'range', min, max, step, value, 'aria-valuetext': fmt(value), 'data-testid': testId });
   input.addEventListener('input', () => {
     const v = parseFloat(input.value);
     out.textContent = fmt(v);
+    input.setAttribute('aria-valuetext', fmt(v));
     onInput(v);
   });
   return {
@@ -48,6 +61,7 @@ function slider(label: string, min: number, max: number, step: number, value: nu
     set(v) {
       input.value = String(v);
       out.textContent = fmt(v);
+      input.setAttribute('aria-valuetext', fmt(v));
     },
   };
 }
@@ -193,6 +207,7 @@ export class LocksSheet extends Sheet {
           ]
         : []),
     );
+    this.refocus();
   }
 
   override show(): void {

@@ -19,11 +19,11 @@ const MAX_EDGE = 3;
 
 const CSS = `
 .pt-air-root{position:absolute;inset:0;overflow:hidden;pointer-events:none;font:12px/1.25 system-ui,sans-serif;color:#fff}
-.pt-air-label{position:absolute;left:0;top:0;pointer-events:auto;cursor:pointer;padding:3px 6px;border-radius:6px;
+.pt-air-label{position:absolute;left:0;top:0;pointer-events:auto;cursor:pointer;padding:3px 6px;border-radius:6px;color:inherit;font:inherit;text-align:left;
  background:rgba(10,20,40,.72);border:1px solid rgba(120,200,255,.6);white-space:nowrap;transform:translate(-50%,-100%);will-change:transform}
 .pt-air-label.pt-air-sel{border-color:#ffd24a;background:rgba(60,45,0,.8)}
-.pt-air-cs{font-weight:600}
-.pt-air-sub{opacity:.85;font-size:11px}
+.pt-air-cs{display:block;font-weight:600}
+.pt-air-sub{display:block;font-size:11px}
 .pt-air-arrow{display:inline-block;margin-left:4px;transition:none}
 .pt-air-edge{position:absolute;left:0;top:0;width:28px;height:28px;margin:-14px 0 0 -14px;pointer-events:none;will-change:transform}
 .pt-air-edge i{position:absolute;inset:0;display:block;font-style:normal;text-align:center;line-height:28px;font-size:18px;color:#7fd0ff;text-shadow:0 0 3px #000}
@@ -34,7 +34,8 @@ const CSS = `
 .pt-air-card dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:0}
 .pt-air-card dt{opacity:.7}.pt-air-card dd{margin:0}
 .pt-air-card a{color:#7fd0ff;margin-right:12px}
-.pt-air-close{position:absolute;right:6px;top:4px;background:none;border:0;color:#fff;font-size:20px;cursor:pointer}
+.pt-air-close{position:absolute;right:2px;top:0;min-width:44px;min-height:44px;background:none;border:0;color:#fff;font-size:20px;cursor:pointer}
+@media(prefers-reduced-motion:reduce){.pt-air-arrow{transition:none}}
 `;
 
 export function fmtAlt(altM: number): string {
@@ -46,10 +47,11 @@ export function fmtDist(m: number): string {
 }
 
 interface LabelEl {
-  el: HTMLDivElement;
+  el: HTMLButtonElement;
   name: HTMLSpanElement;
-  sub: HTMLDivElement;
+  sub: HTMLSpanElement;
   arrow: HTMLSpanElement;
+  aria: string;
 }
 
 export function createAircraftLayer(container: HTMLElement): AircraftLayer {
@@ -61,6 +63,8 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
   }
   const root = document.createElement('div');
   root.className = 'pt-air-root';
+  root.setAttribute('role', 'group');
+  root.setAttribute('aria-label', 'Aircraft in view');
   container.appendChild(root);
 
   const ex = new Extrapolator();
@@ -86,6 +90,8 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
     if (!a) return;
     card = document.createElement('div');
     card.className = 'pt-air-card';
+    card.setAttribute('role', 'group');
+    card.setAttribute('aria-label', 'Aircraft details');
     const rows: [string, string][] = [
       ['Type', a.type ?? '—'],
       ['Reg', a.reg ?? '—'],
@@ -101,7 +107,8 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
     const close = document.createElement('button');
     close.className = 'pt-air-close';
     close.textContent = '×';
-    close.setAttribute('aria-label', 'Close');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Close aircraft details');
     close.addEventListener('click', () => select(null));
     const dl = document.createElement('dl');
     for (const [k, v] of rows) {
@@ -131,16 +138,17 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
   function getLabel(id: string): LabelEl {
     let l = labels.get(id);
     if (l) return l;
-    const el = document.createElement('div');
+    const el = document.createElement('button');
+    el.type = 'button';
     el.className = 'pt-air-label';
-    const cs = document.createElement('div');
+    const cs = document.createElement('span');
     cs.className = 'pt-air-cs';
     const name = document.createElement('span');
     const arrow = document.createElement('span');
     arrow.className = 'pt-air-arrow';
     arrow.textContent = '➤';
     cs.append(name, arrow);
-    const sub = document.createElement('div');
+    const sub = document.createElement('span');
     sub.className = 'pt-air-sub';
     el.append(cs, sub);
     el.addEventListener('click', (ev) => {
@@ -148,7 +156,7 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
       select(selectedId === id ? null : id);
     });
     root.appendChild(el);
-    l = { el, name, sub, arrow };
+    l = { el, name, sub, arrow, aria: '' };
     labels.set(id, l);
     return l;
   }
@@ -158,6 +166,7 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
     if (e) return e;
     const el = document.createElement('div');
     el.className = 'pt-air-edge';
+    el.setAttribute('aria-hidden', 'true'); // off-screen duplicates of aircraft already listed as buttons
     const arrow = document.createElement('i');
     arrow.textContent = '▲';
     const txt = document.createElement('b');
@@ -202,6 +211,12 @@ export function createAircraftLayer(container: HTMLElement): AircraftLayer {
       if (l.name.textContent !== name) l.name.textContent = name;
       const sub = `${fmtAlt(a.altM)} · ${fmtDist(g.groundDist)}`;
       if (l.sub.textContent !== sub) l.sub.textContent = sub;
+      const aria = `${name}, ${sub.replace(/\s*·\s*/g, ', ')}`;
+      if (l.aria !== aria) {
+        l.aria = aria;
+        l.el.setAttribute('aria-label', aria);
+      }
+      l.el.setAttribute('aria-pressed', String(sel));
       if (a.trackDeg !== undefined) {
         // ➤ points right (east); rotate so it points along track relative to screen-up (approx. heading-up).
         l.arrow.style.transform = `rotate(${(a.trackDeg - pose.heading - 90).toFixed(0)}deg)`;

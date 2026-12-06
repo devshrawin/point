@@ -23,7 +23,7 @@ const CSS = `
 .pt-ar-dot{position:absolute;left:-3px;top:-3px;width:6px;height:6px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.6)}
 .pt-ar-leader{position:absolute;left:0;top:0;width:1px;background:rgba(255,255,255,.8);transform-origin:0 0;box-shadow:0 0 1px rgba(0,0,0,.6)}
 .pt-ar-pill{position:absolute;left:0;top:0;box-sizing:border-box;padding:3px 8px;border:0;border-radius:10px;background:rgba(0,0,0,.62);color:#fff;font:600 12px/1.25 system-ui,sans-serif;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:auto;touch-action:manipulation;cursor:pointer}
-.pt-ar-pill small{display:block;font-weight:400;font-size:11px;opacity:.85}
+.pt-ar-pill small{display:block;font-weight:400;font-size:11px}
 `;
 
 export const LABEL_HEIGHT = 36;
@@ -56,7 +56,7 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
   const root = doc.createElement('div');
   root.className = 'pt-ar-root';
   root.setAttribute('role', 'group');
-  root.setAttribute('aria-label', 'Points of interest in view');
+  root.setAttribute('aria-label', 'Labels in view'); // plain group, deliberately not a live region: labels move every frame
   container.appendChild(root);
 
   const items = new Map<string, Item>();
@@ -137,7 +137,7 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
         const small = doc.createElement('small');
         small.textContent = m.sub;
         it.pill.appendChild(small);
-        it.pill.setAttribute('aria-label', `${m.name}, ${m.sub.replace('·', ',')}`);
+        it.pill.setAttribute('aria-label', `${m.name}, ${m.sub.replace(/\s*·\s*/g, ', ')}`);
       }
       it.root.style.display = '';
       it.root.style.transform = `translate3d(${p.anchorX.toFixed(1)}px,${p.anchorY.toFixed(1)}px,0)`;

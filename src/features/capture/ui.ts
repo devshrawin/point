@@ -1,3 +1,4 @@
+import { trapDialog, type DialogHandle } from '../../ui/a11y';
 import { fmtNum, formatDistance } from './compose';
 import type { Gallery } from './gallery';
 import type { CaptureMeta, CaptureShot, ShotSummary } from './types';
@@ -9,6 +10,7 @@ const CSS = `
 .pt-cap-shutter[disabled]{opacity:.5}
 .pt-cap-flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:100}
 .pt-cap-flash.pt-cap-on{animation:pt-cap-flash .3s ease-out}
+@media(prefers-reduced-motion:reduce){.pt-cap-flash.pt-cap-on{animation:none}.pt-cap-shutter::after{transition:none}}
 @keyframes pt-cap-flash{0%{opacity:.85}100%{opacity:0}}
 .pt-cap-sheet{position:fixed;inset:0;z-index:90;background:rgba(10,12,16,.96);color:#fff;display:none;flex-direction:column;font:14px system-ui,sans-serif;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
 .pt-cap-sheet.pt-cap-open{display:flex}
@@ -147,7 +149,12 @@ async function share(shot: CaptureShot): Promise<void> {
 
 export function createGallerySheet(container: HTMLElement, deps: GallerySheetDeps): GallerySheet {
   injectCss();
-  const root = h('div', 'pt-cap-sheet', undefined, { role: 'dialog', 'aria-label': 'Captures' });
+  const root = h('div', 'pt-cap-sheet', undefined, { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Captures', 'aria-labelledby': 'pt-cap-title' });
+  let dialog: DialogHandle | null = null;
+  /** Content is replaced on every view change, which drops focus to <body>: put it back inside the dialog. */
+  const refocus = (): void => {
+    if (!root.contains(document.activeElement)) dialog?.refocus();
+  };
   container.appendChild(root);
   let urls: string[] = [];
   const revoke = (): void => {
@@ -177,6 +184,8 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
     root.classList.remove('pt-cap-open');
     root.replaceChildren();
     revoke();
+    dialog?.release();
+    dialog = null;
   };
 
   const metaLines = (m: CaptureMeta): string[] => {
@@ -190,7 +199,7 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
     const head = h('div', 'pt-cap-head');
     const back = h('button', 'pt-cap-btn', backLabel, { type: 'button' });
     back.addEventListener('click', onBack);
-    head.append(back, h('span', undefined, title), h('span'));
+    head.append(back, h('span', undefined, title, { id: 'pt-cap-title', role: 'heading', 'aria-level': '2' }), h('span'));
     return head;
   };
 
@@ -198,7 +207,7 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
     revoke();
     root.replaceChildren();
     const full = h('div', 'pt-cap-full');
-    const img = h('img', undefined, undefined, { alt: 'Capture' });
+    const img = h('img', undefined, undefined, { alt: `Captured photo, ${new Date(shot.createdAt).toLocaleString()}` });
     img.src = objUrl(shot.blob);
     const meta = h('div', 'pt-cap-meta');
     for (const line of metaLines(shot.meta)) meta.appendChild(h('div', undefined, line));
@@ -228,6 +237,7 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
     }, 'pt-cap-danger');
     full.append(img, meta, actions);
     root.append(header('Capture', () => void showGrid(), 'Back'), full);
+    refocus();
   };
 
   async function showFull(summary: ShotSummary): Promise<void> {
@@ -259,6 +269,7 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
         root.replaceChildren();
         root.appendChild(header('Captures', close, 'Close'));
         root.appendChild(h('div', 'pt-cap-empty', 'Captures could not be loaded.'));
+        refocus();
       }
       return;
     }
@@ -271,11 +282,12 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
     }
     if (!shots.length) {
       root.appendChild(h('div', 'pt-cap-empty', 'No captures yet.'));
+      refocus();
       return;
     }
     const grid = h('div', 'pt-cap-grid');
-    for (const s of shots) {
-      const b = h('button', 'pt-cap-thumb', undefined, { type: 'button', 'aria-label': 'Open capture' });
+    for (const [i, s] of shots.entries()) {
+      const b = h('button', 'pt-cap-thumb', undefined, { type: 'button', 'aria-label': `Open capture ${i + 1} of ${shots.length}, ${new Date(s.createdAt).toLocaleString()}` });
       const img = h('img', undefined, undefined, { alt: '', loading: 'lazy' });
       img.src = objUrl(s.thumbBlob);
       b.appendChild(img);
@@ -283,12 +295,14 @@ export function createGallerySheet(container: HTMLElement, deps: GallerySheetDep
       grid.appendChild(b);
     }
     root.appendChild(grid);
+    refocus();
   }
 
   return {
     async open() {
       isOpen = true;
       root.classList.add('pt-cap-open');
+      dialog ??= trapDialog(root, close);
       await showGrid();
     },
     close,

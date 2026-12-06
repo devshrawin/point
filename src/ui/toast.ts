@@ -1,6 +1,9 @@
 import { el } from './dom';
 
 let root: HTMLElement | null = null;
+/** Persistent live regions (they must exist before text is inserted for screen readers to announce it). */
+let polite: HTMLElement | null = null;
+let assertive: HTMLElement | null = null;
 const DEDUPE_MS = 8000;
 const MAX_VISIBLE = 2;
 const recent = new Map<string, number>();
@@ -8,7 +11,9 @@ const recent = new Map<string, number>();
 /** Short, non-blocking message shown just below the compass tape. Newest replaces oldest (max 2). */
 export function toast(message: string, kind: 'info' | 'error' | 'warn' = 'info', ms = 2500): void {
   if (!root) {
-    root = el('div', { class: 'toasts', 'aria-live': 'polite', 'data-testid': 'toasts' });
+    polite = el('div', { class: 'toast-region', role: 'status', 'aria-live': 'polite' });
+    assertive = el('div', { class: 'toast-region', role: 'alert', 'aria-live': 'assertive' });
+    root = el('div', { class: 'toasts', 'data-testid': 'toasts' }, polite, assertive);
     document.body.append(root);
   }
   // Stack below the calibration/warning banner when it is showing.
@@ -18,8 +23,9 @@ export function toast(message: string, kind: 'info' | 'error' | 'warn' = 'info',
   if (now - (recent.get(message) ?? 0) < DEDUPE_MS) return; // de-duplicate bursts
   for (const [k, t] of recent) if (now - t >= DEDUPE_MS) recent.delete(k);
   recent.set(message, now);
-  const t = el('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status', text: message });
-  root.append(t);
-  while (root.children.length > MAX_VISIBLE) root.firstElementChild?.remove();
+  const t = el('div', { class: `toast ${kind}`, text: message });
+  (kind === 'error' ? assertive : polite)!.append(t);
+  const all = root.querySelectorAll('.toast');
+  for (let i = 0; i < all.length - MAX_VISIBLE; i++) all[i].remove();
   setTimeout(() => t.remove(), ms);
 }
