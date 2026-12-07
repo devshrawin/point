@@ -155,6 +155,15 @@ try {
     await start(page);
     await page.locator('[data-testid="banner-geo"]').waitFor({ timeout: 8000 });
     await shot(page, '06-all-denied');
+    await page.locator('[data-testid="banner-camera"]').waitFor();
+    await page.locator('[data-testid="motion-denied"]').waitFor();
+    const boxes = await page.evaluate(() => [...document.querySelectorAll('.banner')].map((b) => { const r = b.getBoundingClientRect(); return { id: b.dataset.testid ?? '', top: r.top, bottom: r.bottom }; }));
+    assert.ok(boxes.length >= 3, `three banners: ${JSON.stringify(boxes)}`);
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) assert.ok(boxes[i].bottom <= boxes[j].top + 0.5 || boxes[j].bottom <= boxes[i].top + 0.5, `banners ${boxes[i].id} and ${boxes[j].id} overlap`);
+    // A toast shown now sits below the banner column.
+    await page.evaluate(() => document.documentElement.style.getPropertyValue('--banners-h'));
+    const hv = await page.evaluate(() => parseFloat(document.documentElement.style.getPropertyValue('--banners-h')));
+    assert.ok(hv > 100, `--banners-h published: ${hv}`);
     await context.close();
     console.log('ok  all denied');
   }

@@ -30,7 +30,7 @@ import {
 import { PointMap } from '../map/map';
 import { loadLocks, saveLocks, type LockedPin } from '../state/locks';
 import { loadSettings, saveSettings, type Settings } from '../state/settings';
-import { startCamera } from '../sensors/camera';
+import { createCameraSupervisor, startCamera } from '../sensors/camera';
 import { GeoSensor, type Position } from '../sensors/geo';
 import { detectPlatform, floorToHeight, HeightTracker, heightToFloor } from '../sensors/height';
 import { activeFloorSpot, forgetFloor, rememberFloor, rememberedFloor, setActiveFloorSpot } from '../state/floors';
@@ -1312,6 +1312,19 @@ export function mountApp(root: HTMLElement): void {
   window.addEventListener('orientationchange', checkOrientationOverlay);
   checkOrientationOverlay();
 
+  /** One column for every persistent banner (newest first, max 3) so they never overlap; its height is published as --banners-h so toasts stay clear. */
+  let bannerHost: HTMLElement | null = null;
+  const MAX_BANNERS = 3;
+  function addBanner(b: HTMLElement): void {
+    if (!bannerHost) {
+      bannerHost = el('div', { class: 'banners', 'data-testid': 'banners' });
+      document.body.append(bannerHost);
+      new ResizeObserver(() => document.documentElement.style.setProperty('--banners-h', bannerHost!.children.length ? `${Math.ceil(bannerHost!.getBoundingClientRect().height) + 8}px` : '0px')).observe(bannerHost);
+    }
+    bannerHost.prepend(b);
+    while (bannerHost.children.length > MAX_BANNERS) bannerHost.lastElementChild?.remove();
+  }
+
   /** Persistent banner (one per key) with an optional Reload button. */
   function showBanner(key: string, msg: string, reload = true): HTMLElement {
     document.querySelector(`.banner[data-key="${key}"]`)?.remove();
@@ -1320,19 +1333,26 @@ export function mountApp(root: HTMLElement): void {
       reload ? el('button', { class: 'btn', 'data-testid': `banner-${key}-reload`, onclick: () => location.reload() }, 'Reload') : null,
       el('button', { class: 'banner-close', 'aria-label': 'Dismiss', onclick: () => b.remove() }, '✕'),
     );
-    document.body.append(b);
+    addBanner(b);
     return b;
   }
   const hideBanner = (key: string): void => document.querySelector(`.banner[data-key="${key}"]`)?.remove();
 
-  async function openCamera(): Promise<void> {
+  /** Resolves true when the camera is playing; false after showing the banner. */
+  async function openCamera(): Promise<boolean> {
     try {
-      stream = await startCamera(video, { onEnded: () => { if (!document.hidden) void openCamera(); } });
+      stream = await startCamera(video, { onEnded: () => { if (!document.hidden) camSup.request(); } });
       hideBanner('camera');
+      return true;
     } catch (e) {
       showBanner('camera', (e as Error).message);
+      return false;
     }
   }
+  const camSup = createCameraSupervisor({
+    open: openCamera,
+    onGiveUp: () => showBanner('camera', 'Camera keeps stopping. Close other apps that use it, then reload.'),
+  });
 
   document.addEventListener('visibilitychange', () => {
     if (!started) return;
@@ -1342,7 +1362,7 @@ export function mountApp(root: HTMLElement): void {
     } else {
       geo.start(); // retry on every foreground (permission may have been granted in Settings meanwhile)
       void refreshPois();
-      if (!stream || stream.getTracks().every((t) => t.readyState === 'ended')) void openCamera();
+      if (!stream || stream.getTracks().every((t) => t.readyState === 'ended')) camSup.request({ force: true });
       dirty = true;
     }
   });
@@ -1361,7 +1381,7 @@ export function mountApp(root: HTMLElement): void {
       el('button', { class: 'btn', 'data-testid': 'motion-reload', onclick: () => location.reload() }, 'Reload'),
       el('button', { class: 'banner-close', 'aria-label': 'Dismiss', onclick: () => b.remove() }, '✕'),
     );
-    document.body.append(b);
+    addBanner(b);
   }
 
   function showMapUnavailable(): void {

@@ -1089,7 +1089,7 @@ try {
       await setRange(page, 'debug-pitch', p1 + 2);
       await page.waitForTimeout(400);
       const y2 = (await labelBottom(name)).y;
-      const slope = (y1 - y2) / 2; // px per degree
+      const slope = (y2 - y1) / 2; // px per degree
       assert.ok(slope > 8 && slope < 30, `px/deg sane: ${slope}`);
       const measured = p1 + (cy - y1) / slope;
       assert.ok(Math.abs(measured - want) < 0.25, `${name} elevation on screen ${measured.toFixed(2)} vs hand ${want.toFixed(2)} (geoid N=${N.toFixed(1)} m would be ${(N / d * 57.3).toFixed(2)} deg off)`);
