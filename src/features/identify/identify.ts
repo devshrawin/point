@@ -1,6 +1,7 @@
 // Client for POST {proxy}/identify: frame capture (object-fit: cover aware) + typed request/errors.
 
 import type { IdentifyContext } from './context';
+import { normalizeHelperUrl } from '../aircraft/sources';
 import { geminiBody, geminiUrl, parseGeminiResponse } from './shared';
 
 /** 'claude' / 'gemini' go through the proxy; 'gemini-key' calls Google directly with the user's own key. */
@@ -75,7 +76,7 @@ export function captureFrame(video: HTMLVideoElement, pane?: Pane): string {
 }
 
 export function identifyUrl(proxyUrl: string): string {
-  const base = proxyUrl.trim().replace(/\/+$/, '');
+  const base = normalizeHelperUrl(proxyUrl);
   return base.endsWith('/identify') ? base : `${base}/identify`;
 }
 
@@ -216,6 +217,9 @@ async function request(
   try {
     json = await res.json();
   } catch {
+    // The body read is also cut short by the timeout / a cancel: report those as what they are.
+    if (timedOut()) throw new IdentifyError('network', 'Timed out');
+    if (signal.aborted) throw new IdentifyError('aborted', 'Request cancelled');
     throw new IdentifyError('upstream', direct ? 'Invalid response from Google' : 'Invalid response from proxy', { status: res.status });
   }
   const result = direct ? parseGeminiResponse(json) : parseResult(json);

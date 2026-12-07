@@ -17,7 +17,7 @@ try {
 const { createServer } = await import('vite');
 
 const CHROMIUM = process.env.CHROMIUM_PATH ?? '/opt/pw-browsers/chromium';
-const SHOT_DIR = '/tmp/claude-0/s/561237625876/scratchpad';
+const SHOT_DIR = process.env.E2E_SHOT_DIR ?? '/tmp/claude-0/s/561237625876/scratchpad';
 const SHOT = `${SHOT_DIR}/e2e-main.png`;
 const ORIGIN = { latitude: 46.5, longitude: 8.0 };
 

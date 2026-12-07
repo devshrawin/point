@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { angleDiff, bearingDeg, buildContext, matchPoi, selectPois } from './context';
+import { angleDiff, bearingDeg, buildContext, distanceM, matchPoi, selectPois } from './context';
 
 const user = { lat: 50, lon: 10 };
 // ~1 km away at a given bearing (small-distance approximation)
@@ -54,6 +54,17 @@ describe('buildContext', () => {
     expect(c.target).toEqual({ lat: 1, lon: 2, distanceM: 1235, elevationM: 80, method: 'terrain' });
     expect(c.pois.map((p) => p.name)).toEqual(['A']);
     expect(c.localTime).toBe('2026-12-06 14:05 (Sunday)');
+  });
+  it('sends only a coarse (~110 m) home position, but ranks POIs from the exact fix', () => {
+    const c = buildContext({
+      user: { lat: 46.502345, lon: 8.007891 },
+      heading: 0,
+      target: { lat: 46.51234567, lon: 8.00123456 },
+      pois: [{ name: 'North', lat: 46.51, lon: 8.007891 }],
+    });
+    expect(c.user).toEqual({ lat: 46.502, lon: 8.008 });
+    expect(c.target).toEqual({ lat: 46.5123, lon: 8.0012 });
+    expect(c.pois[0]!.distanceM).toBe(Math.round(distanceM(46.502345, 8.007891, 46.51, 8.007891)));
   });
   it('no heading → no pois', () => {
     expect(buildContext({ user, pois: [at(0, 1, 'A')] }).pois).toEqual([]);

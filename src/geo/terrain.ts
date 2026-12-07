@@ -1,6 +1,7 @@
 export const TILE_SIZE = 256;
 const MAX_LAT = 85.0511287798;
 const FAILURE_COOLDOWN_MS = 20_000;
+const MAX_FAILURES = 256;
 export const FETCH_TIMEOUT_MS = 10_000;
 export const MIN_ELEVATION = -11000;
 export const MAX_ELEVATION = 9000;
@@ -219,6 +220,7 @@ export class Terrain {
         this.pending.delete(key);
         const error = err instanceof Error ? err : new Error(String(err));
         this.failures.set(key, { at: Date.now(), error });
+        if (this.failures.size > MAX_FAILURES) this.failures.delete(this.failures.keys().next().value as string);
         throw error;
       },
     );
@@ -261,6 +263,8 @@ export class Terrain {
   private memo: { z: number; tx: number; ty: number; data: Int16Array } | null = null;
 
   private lookup(lat: number, lon: number, z: number): { ready: boolean; value: number | null } {
+    // NaN/Infinity coordinates would otherwise turn into "NaN/NaN" tile keys and bogus fetches.
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(z)) return { ready: true, value: null };
     const fast = this.lookupFast(lat, lon, z);
     if (fast !== undefined) return { ready: true, value: fast };
     return this.lookupSlow(lat, lon, z);
@@ -337,6 +341,29 @@ export class Terrain {
     if (!r.ready) throw new Error('Elevation tile evicted while sampling');
     if (r.value === null) throw new Error('Elevation data invalid at this location');
     return r.value;
+  }
+
+  /**
+   * Ground elevation for height-above-ground estimates, robust to DEMs that include roofs (SRTM-style
+   * surface models): the lowest of the centre and four points `radiusM` away. A roof-inflated centre
+   * sample would otherwise make the observer look lower than they are. Fetches tiles as needed.
+   */
+  async getGroundElevation(lat: number, lon: number, z: number, radiusM = 25): Promise<number> {
+    const centre = await this.getElevation(lat, lon, z);
+    const dLat = radiusM / 111_195;
+    const dLon = dLat / Math.max(0.05, Math.cos((lat * Math.PI) / 180));
+    let min = centre;
+    const probes: [number, number][] = [[lat + dLat, lon], [lat - dLat, lon], [lat, lon + dLon], [lat, lon - dLon]];
+    await Promise.all(
+      probes.map(async ([la, lo]) => {
+        try {
+          min = Math.min(min, await this.getElevation(la, lo, z));
+        } catch {
+          /* neighbour unavailable: centre stands */
+        }
+      }),
+    );
+    return min;
   }
 
   /** True if the tile is cached right now. */

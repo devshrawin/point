@@ -47,6 +47,9 @@ export interface RaycastDeps {
 }
 
 const BUILDING_RANGE = 2000;
+const MIN_EYE_HEIGHT = 0.5;
+/** A slow Overpass must not hold back the terrain answer; the load keeps running and fills the cache. */
+export const BUILDING_LOAD_TIMEOUT_MS = 6000;
 const GROUND_ZOOM = 14;
 
 export const zoomForDistance = (d: number): number => (d < 2000 ? 14 : d < 10000 ? 13 : 12);
@@ -133,8 +136,18 @@ async function marchTerrain(
  * preempted by a building within BUILDING_RANGE. Also runs perturbed rays (bearing ± accuracy,
  * pitch ± 0.5°) to bound the distance and angular uncertainty.
  */
-export async function estimateTarget(input: RayInput, deps: RaycastDeps): Promise<TargetEstimate> {
+export async function estimateTarget(rawInput: RayInput, deps: RaycastDeps): Promise<TargetEstimate> {
   const { terrain } = deps;
+  const noHit = (elevation: number): TargetEstimate => ({
+    method: 'none', distance: 0, lat: rawInput.lat, lon: rawInput.lon, elevation, uncertainty: null, input: rawInput,
+  });
+  // Garbage in (sensor glitch) must not turn into NaN tile fetches or a spurious distance.
+  if (![rawInput.lat, rawInput.lon, rawInput.bearing, rawInput.pitch, rawInput.eyeHeight].every(Number.isFinite) || Math.abs(rawInput.lat) > 90) {
+    return noHit(0);
+  }
+  // Pitch is physically within ±90°; the eye is never below the ground we stand on (a negative height
+  // would start the ray inside the terrain and report a hit at distance ~0).
+  const input: RayInput = { ...rawInput, pitch: Math.max(-90, Math.min(90, rawInput.pitch)), eyeHeight: Math.max(MIN_EYE_HEIGHT, rawInput.eyeHeight) };
   const maxDist = input.maxDist ?? 50_000;
   const acc = input.accuracyDeg ?? 15;
   const origin: LatLon = { lat: input.lat, lon: input.lon };
@@ -150,7 +163,7 @@ export async function estimateTarget(input: RayInput, deps: RaycastDeps): Promis
     lon: input.lon,
     elevation: ground0,
     uncertainty: null,
-    input,
+    input: rawInput,
   };
 
   let distance = main?.distance ?? Infinity;
@@ -161,7 +174,7 @@ export async function estimateTarget(input: RayInput, deps: RaycastDeps): Promis
   if (input.useBuildings && deps.buildings) {
     const range = Math.min(distance, BUILDING_RANGE);
     try {
-      const list = await deps.buildings.load(origin, input.bearing, range);
+      const list = await withTimeout(deps.buildings.load(origin, input.bearing, range), BUILDING_LOAD_TIMEOUT_MS, 'Building lookup timed out');
       const hit = firstBuildingHit(list, origin, input.bearing, range, (d) => {
         const g = terrain.sample(...latLonArgs(destination(origin, input.bearing, d)), GROUND_ZOOM) ?? ground0;
         return rayHeight(base, d) - g;
@@ -181,12 +194,19 @@ export async function estimateTarget(input: RayInput, deps: RaycastDeps): Promis
   if (method === 'none') return result;
 
   const pos = destination(origin, input.bearing, distance);
-  result = { method, distance, lat: pos.lat, lon: pos.lon, elevation, buildingName, uncertainty: null, input };
+  result = { method, distance, lat: pos.lat, lon: pos.lon, elevation, buildingName, uncertainty: null, input: rawInput };
   result.uncertainty =
     method === 'building'
       ? buildingUncertainty(base, acc, distance)
       : await uncertainty(terrain, base, maxDist, acc, distance, deps.onWarning);
   return result;
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const t = new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new Error(msg)), ms)));
+  p.catch(() => undefined); // a late rejection after the timeout is already reported
+  return Promise.race([p, t]).finally(() => clearTimeout(timer));
 }
 
 const latLonArgs = (p: LatLon): [number, number] => [p.lat, p.lon];
@@ -224,8 +244,8 @@ async function uncertainty(
   const side = (r: Ray): Promise<{ distance: number; elevation: number } | null> =>
     marchTerrain(terrain, r, sideMax, sideZoomForDistance);
   const settled = await Promise.allSettled([
-    side({ ...base, pitch: base.pitch - 0.5 }),
-    side({ ...base, pitch: base.pitch + 0.5 }),
+    side({ ...base, pitch: Math.max(-90, base.pitch - 0.5) }),
+    side({ ...base, pitch: Math.min(90, base.pitch + 0.5) }),
     side({ ...base, bearing: leftBearing }),
     side({ ...base, bearing: rightBearing }),
   ]);

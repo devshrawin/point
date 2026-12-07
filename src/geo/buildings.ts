@@ -6,7 +6,7 @@ const CELL_DEG = 0.01; // ~1.1 km; cache granularity
 const FAILURE_COOLDOWN_MS = 5_000; // base of exponential backoff
 const MAX_BACKOFF_MS = 120_000;
 const INITIAL_RADIUS_M = 2000;
-const MAX_BUILDINGS_CACHED = 5000;
+const MAX_BUILDINGS_CACHED = 15000;
 const MAX_CELLS_PER_BUILDING = 400;
 
 export interface Building {
@@ -57,30 +57,88 @@ function parseRetryAfter(h: string | null): number | undefined {
   return Number.isFinite(t) ? Math.max(0, t - Date.now()) : undefined;
 }
 
-export const fetchOverpass: OverpassFetcher = async (query) => {
-  const res = await fetchWithTimeout(OVERPASS_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: 'data=' + encodeURIComponent(query),
-  });
-  if (!res.ok) throw new OverpassError(`Overpass HTTP ${res.status}`, parseRetryAfter(res.headers.get('Retry-After')));
-  return (await res.json()) as OverpassResponse;
-};
+/** Public Overpass instances, tried in order; the one that last answered is tried first. */
+export const OVERPASS_MIRRORS = [OVERPASS_URL, 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+const MIRROR_TIMEOUT_MS = 12_000;
+let preferredMirror = 0;
+
+/**
+ * POSTs an Overpass query, falling back to the next mirror on network errors, timeouts, 429 and 5xx.
+ * A 4xx other than 429 (bad query) is final: another mirror would say the same. When every mirror fails the
+ * error carries the longest Retry-After seen so callers can back off.
+ */
+export async function postOverpass(
+  query: string,
+  urls: readonly string[] = OVERPASS_MIRRORS,
+  doFetch: (url: string, init: RequestInit, ms: number) => Promise<Response> = fetchWithTimeout,
+): Promise<OverpassResponse> {
+  let lastErr: Error | null = null;
+  let retryAfter: number | undefined;
+  for (let k = 0; k < urls.length; k++) {
+    const i = (preferredMirror + k) % urls.length;
+    try {
+      const res = await doFetch(
+        urls[i]!,
+        { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(query) },
+        MIRROR_TIMEOUT_MS,
+      );
+      if (!res.ok) {
+        const ra = parseRetryAfter(res.headers.get('Retry-After'));
+        if (ra !== undefined) retryAfter = Math.max(retryAfter ?? 0, ra);
+        const err = new OverpassError(`Overpass HTTP ${res.status}`, ra);
+        if (res.status >= 400 && res.status < 500 && res.status !== 429 && res.status !== 408) throw err;
+        lastErr = err;
+        continue;
+      }
+      const json = (await res.json()) as OverpassResponse;
+      preferredMirror = i;
+      return json;
+    } catch (e) {
+      if (e instanceof OverpassError && e.message.startsWith('Overpass HTTP 4') && !/HTTP (429|408)/.test(e.message)) throw e;
+      lastErr = e instanceof Error ? e : new Error(String(e));
+    }
+  }
+  throw new OverpassError(lastErr?.message ?? 'Overpass unreachable', retryAfter);
+}
+
+export const fetchOverpass: OverpassFetcher = (query) => postOverpass(query);
+
+/** Metres from an OSM `height` value: "12", "12.5 m", "40 ft", "12,5", "3;4" (largest wins); NaN when unusable. */
+function parseHeightM(v: string | undefined): number {
+  let best = NaN;
+  for (const part of (v ?? '').split(';')) {
+    const m = /^\s*(\d+(?:[.,]\d+)?)\s*(m|ft|')?/i.exec(part);
+    if (!m) continue;
+    const n = parseFloat(m[1]!.replace(',', '.')) * (m[2] && m[2] !== 'm' && m[2] !== 'M' ? 0.3048 : 1);
+    if (Number.isFinite(n) && n > 0 && !(n <= best)) best = n;
+  }
+  return best;
+}
+
+/** Storeys from `building:levels` ("3", "3;4" -> 4); NaN when unusable. */
+function parseLevels(v: string | undefined): number {
+  let best = NaN;
+  for (const part of (v ?? '').split(';')) {
+    const n = parseFloat(part);
+    if (Number.isFinite(n) && n > 0 && !(n <= best)) best = n;
+  }
+  return best;
+}
 
 export function buildingHeight(tags: Record<string, string> = {}): number {
-  const h = parseFloat(tags['height'] ?? '');
-  if (Number.isFinite(h) && h > 0) return h;
-  const levels = parseFloat(tags['building:levels'] ?? '');
-  if (Number.isFinite(levels) && levels > 0) return levels * 3.2;
+  const h = parseHeightM(tags['height']);
+  if (Number.isFinite(h)) return h;
+  const levels = parseLevels(tags['building:levels']);
+  if (Number.isFinite(levels)) return levels * 3.2;
   return 10;
 }
 
 /** Storeys: `building:levels` (+ roof levels ignored), else a tagged height / 3.2 m; undefined when neither is tagged. */
 export function buildingLevels(tags: Record<string, string> = {}): number | undefined {
-  const levels = parseFloat(tags['building:levels'] ?? '');
-  if (Number.isFinite(levels) && levels > 0) return Math.round(levels);
-  const h = parseFloat(tags['height'] ?? '');
-  if (Number.isFinite(h) && h > 0) return Math.max(1, Math.round(h / 3.2));
+  const levels = parseLevels(tags['building:levels']);
+  if (Number.isFinite(levels)) return Math.round(levels);
+  const h = parseHeightM(tags['height']);
+  if (Number.isFinite(h)) return Math.max(1, Math.round(h / 3.2));
   return undefined;
 }
 
@@ -196,8 +254,15 @@ export class BuildingStore {
         }
       }
     }
-    while (this.byId.size > MAX_BUILDINGS_CACHED) {
-      this.byId.delete(this.byId.keys().next().value as number);
+    if (this.byId.size > MAX_BUILDINGS_CACHED) {
+      const evicted = new Set<number>();
+      while (this.byId.size > MAX_BUILDINGS_CACHED) {
+        const id = this.byId.keys().next().value as number;
+        this.byId.delete(id);
+        evicted.add(id);
+      }
+      // A cell that lost buildings must be re-fetched, not silently served with holes.
+      for (const [k, ids] of this.cellIds) if (ids.some((id) => evicted.has(id))) this.cellIds.delete(k);
     }
   }
 

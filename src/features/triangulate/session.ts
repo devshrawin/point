@@ -282,6 +282,9 @@ export function createSession(opts: SessionOptions = {}): TriSession {
           sightings = p.sightings.filter(validSighting).map(cleanSighting);
           if (sightings.length === 0 && p.phase !== 'aim1') phase = 'aim1';
           if (phase !== 'aim1' && sightings.length === 0) phase = 'aim1';
+          // Invalid records may have been dropped above: 'result' needs >= 2 sightings, 'moving' >= 1.
+          if (phase === 'result' && sightings.length < 2) phase = 'moving';
+          if (phase === 'aim1' && sightings.length > 0) phase = sightings.length === 1 ? 'moving' : 'result';
         }
       }
     } catch {

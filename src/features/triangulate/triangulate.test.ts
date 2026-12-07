@@ -279,6 +279,11 @@ describe('hardening', () => {
     expect(snap.phase).toBe('moving');
     st.map.set(SESSION_KEY, JSON.stringify({ v: 1, phase: 'result', expectedDistance: 1, sightings: [{ lat: NaN }] }));
     expect(createSession({ storage: st }).getSnapshot().phase).toBe('aim1');
+    // 'result' with only one surviving sighting cannot show a result: go back to taking the 2nd sighting.
+    st.map.set(SESSION_KEY, JSON.stringify({ v: 1, phase: 'result', expectedDistance: 2000, sightings: [good, { ...good, lat: null }] }));
+    const one = createSession({ storage: st }).getSnapshot();
+    expect(one.phase).toBe('moving');
+    expect(one.sightings).toHaveLength(1);
   });
   it('updatePosition emits only on meaningful baseline change', () => {
     const s = createSession({ storage: memStore() });

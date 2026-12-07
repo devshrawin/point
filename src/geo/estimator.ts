@@ -14,6 +14,7 @@ export function changedEnough(prev: RayInput | null, next: RayInput): boolean {
     Math.abs((next.accuracyDeg ?? 15) - (prev.accuracyDeg ?? 15)) >= 1 ||
     next.eyeHeight !== prev.eyeHeight ||
     next.useBuildings !== prev.useBuildings ||
+    next.maxDist !== prev.maxDist ||
     haversine(prev, next) >= 3
   );
 }

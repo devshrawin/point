@@ -112,9 +112,12 @@ export function formatLocalTime(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} (${day})`;
 }
 
+/** ~110 m grid: enough to know the area, not the front door. POI distances/bearings are computed from the exact fix on-device. */
+const coarse = (v: number): number => Math.round(v * 1000) / 1000;
+
 export function buildContext(input: BuildContextInput): IdentifyContext {
   const ctx: IdentifyContext = {
-    user: { lat: input.user.lat, lon: input.user.lon },
+    user: { lat: coarse(input.user.lat), lon: coarse(input.user.lon) },
     pois: [],
     localTime: formatLocalTime(input.now ?? new Date()),
   };
@@ -127,7 +130,7 @@ export function buildContext(input: BuildContextInput): IdentifyContext {
   }
   if (input.target) {
     const t = input.target;
-    const target: IdentifyTargetInfo = { lat: t.lat, lon: t.lon };
+    const target: IdentifyTargetInfo = { lat: Math.round(t.lat * 10000) / 10000, lon: Math.round(t.lon * 10000) / 10000 };
     if (t.distanceM != null && Number.isFinite(t.distanceM)) target.distanceM = Math.round(t.distanceM);
     if (t.elevationM != null && Number.isFinite(t.elevationM)) target.elevationM = Math.round(t.elevationM);
     if (t.method) target.method = t.method;

@@ -13,22 +13,30 @@ const OK_HOLD_MS = 3000;
 const GOOD_HOLD_MS = 1000;
 const REPROMPT_BAD_MS = 5000;
 const REPROMPT_GAP_MS = 120_000;
+/** No orientation data at all after this long: say so instead of leaving a dead progress bar. */
+const NO_DATA_MS = 6000;
+
+/** Number of calibration cards currently open (the re-prompt pill stays quiet while one is). */
+let cardsOpen = 0;
 
 /**
  * Motion coverage for devices without a compass accuracy value (Android): a figure-8 wave sweeps the
- * heading through most of the circle and swings pitch and roll. Done at >= 6 of 8 heading octants
- * and >= 45 degrees of beta and gamma range.
+ * heading through part of the circle and swings pitch and roll. Done at >= 4 of 8 heading octants
+ * (a wrist-wave rarely sweeps more than ~180 degrees of yaw) and >= 45 degrees of beta and gamma range.
  */
 export class CoverageTracker {
-  static readonly OCTANTS = 6;
+  static readonly OCTANTS = 4;
   static readonly SWING_DEG = 45;
   private octants = new Set<number>();
   private bMin = Infinity;
   private bMax = -Infinity;
   private gMin = Infinity;
   private gMax = -Infinity;
+  /** Number of samples that carried any usable angle. */
+  samples = 0;
 
   add(alpha: number | null, beta: number | null, gamma: number | null): void {
+    if ([alpha, beta, gamma].some((v) => v !== null && Number.isFinite(v))) this.samples++;
     if (alpha !== null && Number.isFinite(alpha)) this.octants.add(Math.floor((((alpha % 360) + 360) % 360) / 45));
     if (beta !== null && Number.isFinite(beta)) {
       this.bMin = Math.min(this.bMin, beta);
@@ -127,6 +135,9 @@ export function showCalibration(orientation: OrientationSensor, opts: Calibratio
     let lastLive = -1;
     let dialog: DialogHandle | null = null;
     let closed = false;
+    let finishTimer: ReturnType<typeof setTimeout> | null = null;
+    let noDataShown = false;
+    cardsOpen++;
 
     const title = el('h2', { id: 'cal-title', class: 'cal-title' }, short ? 'Quick compass check' : 'Calibrate your compass');
     const desc = el('p', { id: 'cal-desc', class: 'cal-desc' }, short ? 'Wave your phone in a figure-8.' : 'Wave your phone in a figure-8 a few times.');
@@ -185,7 +196,7 @@ export function showCalibration(orientation: OrientationSensor, opts: Calibratio
       title.textContent = 'Compass ready ✓';
       desc.textContent = 'Nice. You can wave again any time it drifts.';
       live.textContent = 'Compass ready';
-      setTimeout(() => (opts.quick || opts.skipPointStep ? close() : toStep2()), 1200);
+      finishTimer = setTimeout(() => (opts.quick || opts.skipPointStep ? close() : toStep2()), 1200);
     };
 
     const tick = (): void => {
@@ -211,6 +222,11 @@ export function showCalibration(orientation: OrientationSensor, opts: Calibratio
       } else {
         p = cov.progress;
         ready = cov.done;
+        if (!noDataShown && s.source === 'none' && cov.samples === 0 && now - t0 > NO_DATA_MS) {
+          noDataShown = true;
+          desc.textContent = 'No motion data yet. Check that motion access is allowed, or tap Skip.';
+          live.textContent = desc.textContent;
+        }
       }
       setProgress(ready ? 1 : Math.max(p, 0));
       if (ready) finish();
@@ -220,7 +236,9 @@ export function showCalibration(orientation: OrientationSensor, opts: Calibratio
     function close(): void {
       if (closed) return;
       closed = true;
+      cardsOpen--;
       clearInterval(timer);
+      if (finishTimer) clearTimeout(finishTimer);
       window.removeEventListener('deviceorientation', onOrient);
       window.removeEventListener('deviceorientationabsolute', onOrient);
       dialog?.release();
@@ -262,13 +280,13 @@ export function startCalibrationWatch(orientation: OrientationSensor, opts: { no
     pill = el('button', {
       class: 'cal-pill',
       'data-testid': 'cal-pill',
-      role: 'status',
       onclick: () => {
         hide();
         open = true;
         void showCalibration(orientation, { quick: true }).then(() => {
           open = false;
           badSince = 0;
+          lastPrompt = clock();
         });
       },
     }, 'Compass needs calibrating — tap');
@@ -276,6 +294,13 @@ export function startCalibrationWatch(orientation: OrientationSensor, opts: { no
     hideTimer = setTimeout(hide, 20_000);
   };
   const timer = setInterval(() => {
+    // A card (first-run or reopened) is the prompt: never stack a pill on it, and give the user a full
+    // quiet period after closing one (even via Skip) before nagging again.
+    if (cardsOpen > 0 && !open) {
+      badSince = 0;
+      lastPrompt = clock();
+      return;
+    }
     if (open || pill) {
       if (pill && orientation.state.accuracyDeg <= BAD_DEG && orientation.state.source === 'ios') hide();
       return;

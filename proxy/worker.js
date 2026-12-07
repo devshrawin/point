@@ -26,6 +26,8 @@ function corsFor(origin) {
 }
 
 function num(v, min, max) {
+  // Number(null) and Number('') are 0: a missing param must not pass as 0.
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean' || Array.isArray(v)) return null;
   const n = Number(v);
   return Number.isFinite(n) && n >= min && n <= max ? n : null;
 }

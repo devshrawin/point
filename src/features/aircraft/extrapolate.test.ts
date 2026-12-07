@@ -45,3 +45,12 @@ describe('Extrapolator smoothing', () => {
     expect(ex.get(1000)).toEqual([]);
   });
 });
+
+describe('stale expiry', () => {
+  it('drops aircraft whose last fix is older than 90 s', () => {
+    const ex = new Extrapolator();
+    ex.setData([{ ...base, lastSeenTs: 0 }], 0);
+    expect(ex.get(60_000)).toHaveLength(1);
+    expect(ex.get(95_000)).toHaveLength(0);
+  });
+});

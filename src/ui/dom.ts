@@ -19,8 +19,10 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 export function formatDistance(m: number): string {
-  if (m < 1000) return `${Math.round(m)} m`;
-  return `${(m / 1000).toFixed(m < 10_000 ? 2 : 1)} km`;
+  if (!Number.isFinite(m)) return '?';
+  m = Math.max(0, m);
+  if (m < 999.5) return `${Math.round(m)} m`;
+  return m < 9995 ? `${(m / 1000).toFixed(2)} km` : `${(m / 1000).toFixed(1)} km`;
 }
 
 const POINTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];

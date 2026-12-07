@@ -21,7 +21,7 @@ Aim your phone at anything. See it on the map. Point reads GPS, compass heading 
 
 ```sh
 npm i
-npm i --prefix proxy   # worker deps, needed for the identify tests
+npm i --prefix proxy   # worker deps, needed for the proxy/identify tests (CI uses `npm ci` in both folders)
 npm run dev          # Vite with a self-signed HTTPS cert, listening on the LAN
 ```
 
@@ -42,7 +42,7 @@ npm test             # vitest unit tests
 npm run e2e          # Playwright against the dev server, fully offline (synthetic tiles)
 ```
 
-`npm run e2e` uses the `playwright` package and the Chromium found at `/opt/pw-browsers/chromium` (override with `CHROMIUM_PATH`). It never downloads browsers. It also writes 390x844 screenshots (`e2e-*.png`) to the directory set in `e2e/run.mjs`.
+`npm run e2e` uses the `playwright` package and the Chromium found at `/opt/pw-browsers/chromium` (override with `CHROMIUM_PATH`). It never downloads browsers. It also writes 390x844 screenshots (`e2e-*.png`) to the directory in `E2E_SHOT_DIR` (default set in `e2e/run.mjs`), and `E2E_PORT` picks the dev-server port (default 5199).
 
 ## How it works
 
@@ -61,9 +61,15 @@ Map tiles come from `tile.openstreetmap.org` (attribution shown, no prefetching)
 
 To enable aircraft in a deployed build, set the proxy URL at build time (`VITE_AIRCRAFT_PROXY`, e.g. as a repository variable exposed to the build step) or let users paste it in Settings.
 
+## iPhone usage
+
+Open https://devshrawin.github.io/point/ in Safari (HTTPS is required for camera, location and motion), then Share → **Add to Home Screen**. Launch it from the icon for full-screen use. Tap **Start** and allow Location, Camera and Motion & Orientation. iOS may ask again for Location/Camera on each cold launch of a home-screen app; that is an iOS behaviour. After a new deploy a "New version available" bar appears: tap **Reload**. The app works offline for the shell; maps, terrain and Overpass need a connection (cached tiles are reused).
+
 ## Aircraft proxy
 
-Free ADS-B feeds send no CORS headers, so the browser needs a tiny forwarder. See [`proxy/README.md`](proxy/README.md): deploy `proxy/worker.js` as a Cloudflare Worker with `npx wrangler deploy`, then build with `VITE_AIRCRAFT_PROXY=https://<worker>.workers.dev npm run build` or paste the URL under **Settings → Proxy URL (aircraft & AI)**.
+Free ADS-B feeds send no CORS headers, so the browser needs a tiny forwarder. See [`proxy/README.md`](proxy/README.md): deploy `proxy/worker.js` as a Cloudflare Worker with `npx wrangler deploy`, then build with `VITE_AIRCRAFT_PROXY=https://<worker>.workers.dev npm run build` or paste the URL under **••• → Settings → Advanced → Helper address (aircraft & AI)**.
+
+To check a deployed Worker, open `https://<worker>.workers.dev/?lat=19.07&lon=72.87&nm=30` in a browser: you should see JSON with an `ac` (or `aircraft`) array. If you set `ALLOWED_ORIGINS` on `proxy/worker.js`, a plain browser visit has no `Origin` header and gets `403`; the paste worker (`proxy/aircraft-paste.js`) still allows it.
 
 ## Data sources and attribution
 
@@ -87,4 +93,4 @@ Free ADS-B feeds send no CORS headers, so the browser needs a tiny forwarder. Se
 
 ## Privacy
 
-All processing happens on your device. The camera stream is never recorded or uploaded, and there is no Point server or analytics. Your location leaves the device only as coordinates inherent to requests to the services above: map and elevation tile numbers, Overpass area queries for nearby buildings and peaks, and (if aircraft is on) a lat/lon/radius query to your proxy, which forwards it to adsb.lol or adsb.fi. If you enable AI identify, each press additionally sends the camera frame (JPEG, max 1024 px) with your position, heading and nearby POI names to your proxy, which forwards them to Anthropic; nothing is sent unless you press the button and accepted the prompt. Pins and settings are stored in `localStorage`.
+All processing happens on your device. The camera stream is never recorded or uploaded, and there is no Point server or analytics. Your location leaves the device only as coordinates inherent to requests to the services above: map and elevation tile numbers, Overpass area queries for nearby buildings and peaks, and (if aircraft is on) a lat/lon/radius query to your proxy, which forwards it to adsb.lol or adsb.fi. If you enable AI identify, each press additionally sends the camera frame (JPEG, max 1024 px) with your position, heading and nearby POI names to your proxy, which forwards them to Anthropic; nothing is sent unless you press the button and accepted the prompt. If you enable the on-device Gemini mode, your own Google AI key is stored only in this browser's `localStorage` (`point.identify.geminiKey`) and is sent only to `generativelanguage.googleapis.com` (never to a Point server or your proxy). Pins and settings are stored in `localStorage` (keys: `point.settings.v1`, `point.locks.v1`, `point.floors.v1`, `point.floors.active.v1`, `point.hint.v1`, `point.calibrated.v1`, `point.tri.session`, `point.identify.consent`, `point.identify.geminiKey`); photos live in IndexedDB/Cache of this origin, and the service worker caches the app shell plus a bounded set of terrain (300) and map (200) tiles.

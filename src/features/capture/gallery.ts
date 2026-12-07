@@ -90,12 +90,23 @@ export function createDbCache<T extends { close(): void }>(opener: () => Promise
 
 /**
  * Wraps a primary store: a failing operation resets it and is retried once; if the retry
- * fails too, the wrapper switches permanently to `fallback` (memory) and `persistent` turns false.
+ * fails too, the wrapper degrades to `fallback` (memory) and `persistent` turns false.
+ * While degraded it still (a) reads the primary best-effort and merges it with memory, so shots
+ * saved earlier do not vanish from the gallery after one transient failure (e.g. QuotaExceeded),
+ * and (b) tries the primary again for each new write; the first success while nothing is held only
+ * in memory restores `persistent`.
  */
 export function withFallback(primary: ShotStore & { reset(): void }, fallback: ShotStore): ShotStore {
-  let usingFallback = false;
+  let degraded = false;
+  const quiet = async <T>(fn: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await fn();
+    } catch {
+      primary.reset();
+      return undefined;
+    }
+  };
   const run = async <T>(fn: (s: ShotStore) => Promise<T>): Promise<T> => {
-    if (usingFallback) return fn(fallback);
     let err: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -105,20 +116,51 @@ export function withFallback(primary: ShotStore & { reset(): void }, fallback: S
         primary.reset();
       }
     }
-    usingFallback = true;
+    degraded = true;
     console.warn('Capture storage unavailable, keeping shots in memory only', err);
     return fn(fallback);
   };
+  const write = async (fn: (s: ShotStore) => Promise<void>): Promise<void> => {
+    if (!degraded) return run(fn);
+    try {
+      await fn(primary);
+      // Back to normal only when no shot lives solely in memory (it would be lost on reload).
+      if ((await fallback.listSummaries()).length === 0) degraded = false;
+    } catch {
+      primary.reset();
+      await fn(fallback);
+    }
+  };
+  const mergeSummaries = (a: ShotSummary[], b: ShotSummary[]): ShotSummary[] => {
+    const seen = new Set(b.map((x) => x.id));
+    return [...b, ...a.filter((x) => !seen.has(x.id))].sort(byNewest);
+  };
   return {
     get persistent() {
-      return !usingFallback && primary.persistent;
+      return !degraded && primary.persistent;
     },
-    put: (s) => run((st) => st.put(s)),
-    putEvict: (s, max) => run((st) => st.putEvict(s, max)),
-    get: (id) => run((st) => st.get(id)),
-    getAll: () => run((st) => st.getAll()),
-    listSummaries: () => run((st) => st.listSummaries()),
-    delete: (id) => run((st) => st.delete(id)),
+    put: (s) => write((st) => st.put(s)),
+    putEvict: (s, max) => write((st) => st.putEvict(s, max)),
+    get: async (id) => {
+      if (!degraded) return run((st) => st.get(id));
+      return (await fallback.get(id)) ?? (await quiet(() => primary.get(id)));
+    },
+    getAll: async () => {
+      if (!degraded) return run((st) => st.getAll());
+      const [mem, disk] = await Promise.all([fallback.getAll(), quiet(() => primary.getAll())]);
+      const ids = new Set(mem.map((x) => x.id));
+      return [...mem, ...(disk ?? []).filter((x) => !ids.has(x.id))].sort(byNewest);
+    },
+    listSummaries: async () => {
+      if (!degraded) return run((st) => st.listSummaries());
+      const [mem, disk] = await Promise.all([fallback.listSummaries(), quiet(() => primary.listSummaries())]);
+      return mergeSummaries(disk ?? [], mem);
+    },
+    delete: async (id) => {
+      if (!degraded) return run((st) => st.delete(id));
+      await fallback.delete(id);
+      await quiet(() => primary.delete(id));
+    },
   };
 }
 

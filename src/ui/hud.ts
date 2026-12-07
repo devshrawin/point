@@ -41,23 +41,31 @@ export interface Answer {
   method: UiTarget['method'];
 }
 
-/** Plain-language distance: "2.4 km away", "about 350 m away". */
+/** Plain-language distance: "2.4 km away", "about 350 m away". Never "1000 m" or "10.0 km". */
 export function friendlyDistance(m: number): string {
-  if (m < 1000) return `about ${m < 100 ? Math.max(5, Math.round(m / 5) * 5) : Math.round(m / 10) * 10} m away`;
-  return `${m < 10_000 ? (m / 1000).toFixed(1) : Math.round(m / 1000)} km away`;
+  if (!Number.isFinite(m)) return 'distance unknown';
+  m = Math.max(0, m);
+  if (m < 995) return `about ${m < 100 ? Math.max(5, Math.round(m / 5) * 5) : Math.round(m / 10) * 10} m away`;
+  const tenths = Math.round(m / 100);
+  return `${tenths < 100 ? (tenths / 10).toFixed(1) : Math.round(m / 1000)} km away`;
 }
 
 /** Coarser wording when we are not sure: "about 3 km away", "about 12 km away". */
 export function roughDistance(m: number): string {
-  if (m < 1000) return `about ${Math.max(10, Math.round(m / 50) * 50)} m away`;
-  if (m < 10_000) return `about ${Math.round(m / 500) / 2} km away`;
+  if (!Number.isFinite(m)) return 'distance unknown';
+  m = Math.max(0, m);
+  if (m < 975) return `about ${Math.max(10, Math.round(m / 50) * 50)} m away`;
+  if (m < 9750) return `about ${Math.round(m / 500) / 2} km away`;
   return `about ${Math.round(m / 1000)} km away`;
 }
 
 /** Short distance for the map: "350 m", "3.0 km", "12.4 km", "134 km". */
 export function shortDistance(m: number): string {
-  if (m < 1000) return `${Math.round(m / 10) * 10} m`;
-  return m < 100_000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 1000)} km`;
+  if (!Number.isFinite(m)) return '?';
+  m = Math.max(0, m);
+  if (m < 995) return `${Math.round(m / 10) * 10} m`;
+  const tenths = Math.round(m / 100);
+  return tenths < 1000 ? `${(tenths / 10).toFixed(1)} km` : `${Math.round(m / 1000)} km`;
 }
 
 const DIRS16 = [
@@ -97,6 +105,7 @@ export function poiOnAim(pois: readonly Poi[], obs: LatLon | null, target: { lat
   if (!obs) return null;
   const tb = bearingTo(obs, target);
   const td = target.distance;
+  if (!Number.isFinite(td)) return null;
   let best: Poi | null = null;
   let bestErr = Infinity;
   for (const p of pois) {

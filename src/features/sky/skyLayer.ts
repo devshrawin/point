@@ -1,6 +1,6 @@
 /** Canvas overlay: sun & moon markers, today's sun arc with hour ticks. */
 import type { CameraPose } from '../../sensors/pose';
-import { angleDiff, type LatLon } from '../../geo/math';
+import { angleDiff, toDeg, toRad, type LatLon } from '../../geo/math';
 import { moonIllumination, moonPosition, solarDayStartMs, sunPosition, sunTimes } from './astro';
 import { sunPath, type PathPoint } from './path';
 import { makeProjector, type ProjCamera } from './project';
@@ -64,6 +64,36 @@ function shadowText(c: CanvasRenderingContext2D, text: string, x: number, y: num
   c.restore();
 }
 
+/**
+ * Screen angle (radians, canvas convention: 0 = +x, clockwise since y points down) of the direction from
+ * the moon towards the sun, i.e. where the lit limb faces. Accounts for latitude, time of day and phone
+ * roll (the "waxing = lit on the right" rule only holds for a northern-hemisphere moon high in the south).
+ * Returns null when it cannot be projected.
+ */
+export function brightLimbAngle(
+  proj: (az: number, alt: number) => { x: number; y: number; inFront: boolean },
+  moon: { az: number; alt: number },
+  sun: { az: number; alt: number },
+): number | null {
+  const vec = (az: number, alt: number): [number, number, number] => {
+    const a = toRad(az);
+    const e = toRad(alt);
+    return [Math.sin(a) * Math.cos(e), Math.cos(a) * Math.cos(e), Math.sin(e)];
+  };
+  const m = vec(moon.az, moon.alt);
+  const s = vec(sun.az, sun.alt);
+  const d = m[0] * s[0] + m[1] * s[1] + m[2] * s[2];
+  const t: [number, number, number] = [s[0] - d * m[0], s[1] - d * m[1], s[2] - d * m[2]];
+  const tl = Math.hypot(t[0], t[1], t[2]);
+  if (tl < 1e-6) return null; // new / full moon: direction undefined
+  const eps = toRad(1);
+  const q: [number, number, number] = [0, 1, 2].map((i) => m[i]! * Math.cos(eps) + (t[i]! / tl) * Math.sin(eps)) as [number, number, number];
+  const p0 = proj(moon.az, moon.alt);
+  const p1 = proj(toDeg(Math.atan2(q[0], q[1])), toDeg(Math.asin(Math.max(-1, Math.min(1, q[2])))));
+  if (!p0.inFront || !p1.inFront) return null;
+  return Math.atan2(p1.y - p0.y, p1.x - p0.x);
+}
+
 export function createSkyLayer(container: HTMLElement): SkyLayer {
   ensureStyle('pt-sky-style', CSS);
   const canvas = document.createElement('canvas');
@@ -108,12 +138,14 @@ export function createSkyLayer(container: HTMLElement): SkyLayer {
     c.restore();
   }
 
-  function drawMoon(c: CanvasRenderingContext2D, x: number, y: number, fraction: number, waxing: boolean, dim: boolean): void {
+  function drawMoon(c: CanvasRenderingContext2D, x: number, y: number, fraction: number, waxing: boolean, dim: boolean, limb: number | null): void {
     const r = 11;
     c.save();
     c.globalAlpha = dim ? 0.45 : 1;
     c.translate(x, y);
-    if (!waxing) c.scale(-1, 1);
+    // The lit side is drawn towards +x: rotate it to face the sun (fallback: northern-hemisphere rule).
+    if (limb !== null) c.rotate(limb);
+    else if (!waxing) c.scale(-1, 1);
     c.fillStyle = 'rgba(40,48,70,0.85)';
     c.beginPath();
     c.arc(0, 0, r, 0, Math.PI * 2);
@@ -229,7 +261,8 @@ export function createSkyLayer(container: HTMLElement): SkyLayer {
       const ms = proj(moon.azimuth, moon.altitude);
       if (ms.onScreen) {
         const ill = bodies.ill;
-        drawMoon(ctx, ms.x, ms.y, ill.fraction, ill.waxing, moon.altitude < -0.8);
+        const limb = brightLimbAngle(proj, { az: moon.azimuth, alt: moon.altitude }, { az: sun.azimuth, alt: sun.altitude });
+        drawMoon(ctx, ms.x, ms.y, ill.fraction, ill.waxing, moon.altitude < -0.8, limb);
       } else if (moon.altitude > 0) {
         edgeArrow(ctx, camera, pose, moon.azimuth, moon.altitude, 'rgba(220,230,255,0.9)');
       }

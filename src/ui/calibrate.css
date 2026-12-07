@@ -39,6 +39,15 @@
 /* Re-prompt pill */
 .cal-pill { position: fixed; left: 50%; top: calc(var(--sat) + 56px); transform: translateX(-50%); z-index: 40; min-height: 44px; max-width: calc(100% - 24px); padding: 0 16px; border-radius: 22px; border: 1px solid rgba(255, 255, 255, 0.3); background: #ffb020; color: #1a1200; font: inherit; font-weight: 700; font-size: 15px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4); }
 
+/* Short phones (iPhone SE / 320x568): shrink the animation so title, bar and Skip stay on screen. */
+@media (max-height: 640px) {
+  .cal-stage { height: 128px; }
+  .cal-anim { transform: scale(1.05); }
+  .cal-title { font-size: 22px; }
+  .cal-desc { font-size: 16px; }
+  .cal-card { gap: 6px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cal-trail { animation: none; stroke-dasharray: none; stroke-opacity: 0.8; }
   .cal-arrows { display: block; }

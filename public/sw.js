@@ -82,7 +82,9 @@ async function cachedShell() {
 }
 // Network-first with a timeout race: slow networks fall back to the cached shell.
 async function navigate(event, req) {
-  const net = fetch(req).then((res) => {
+  // no-cache: revalidate index.html so a still-fresh HTTP-cached copy (GitHub Pages sends max-age=600)
+  // cannot point at hashed assets a newer deploy already removed.
+  const net = fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then((res) => {
     if (res.ok) event.waitUntil(caches.open(SHELL_CACHE).then((c) => c.put('./index.html', res.clone())).catch(() => {}));
     return res;
   });

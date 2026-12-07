@@ -175,7 +175,7 @@ export class HeightTracker {
     if (this.platform !== 'ios' && this.undulation === null && !this.geoidLoading) this.loadGeoid(lat, lon);
     if (altitude === null || !Number.isFinite(altitude)) return false;
     this.received++;
-    if (accuracy === null || !Number.isFinite(accuracy) || accuracy > MAX_ALT_ACCURACY_M) return false;
+    if (accuracy === null || !Number.isFinite(accuracy) || accuracy < 0 || accuracy > MAX_ALT_ACCURACY_M) return false; // iOS reports -1 for an invalid altitude
     this.samples.push({ altitude, accuracy, t });
     this.samples = this.samples.filter((s) => t - s.t <= SAMPLE_TTL_MS).slice(-MAX_SAMPLES);
     return true;

@@ -9,15 +9,15 @@ function memStore() {
 
 describe('floor spots', () => {
   const home = { lat: 19.07612, lon: 72.87754 };
-  it('remembers a floor per ~100 m spot and finds it again nearby', () => {
+  it('remembers a floor per spot and finds it again nearby', () => {
     const s = memStore();
     expect(rememberedFloor(home, s)).toBeNull();
     rememberFloor(home, 13, s, 1);
     expect(rememberedFloor(home, s)?.floor).toBe(13);
     expect(rememberedFloor(destination(home, 90, 40), s)?.floor).toBe(13);
+    expect(rememberedFloor(destination(home, 90, 100), s)).toBeNull(); // next building along: not floor 13
     expect(rememberedFloor(destination(home, 90, 400), s)).toBeNull();
-    // Stored coarsely (3 decimals).
-    expect(loadFloorSpots(s)[0]).toMatchObject({ lat: 19.076, lon: 72.878 });
+    expect(loadFloorSpots(s)[0]).toMatchObject({ lat: 19.0761, lon: 72.8775 });
   });
   it('replaces the floor of the same spot and survives junk', () => {
     const s = memStore();
@@ -37,7 +37,7 @@ describe('floor spots', () => {
     expect(rememberedFloor(home, s)).toBeNull();
     expect(activeFloorSpot(s)).toBeNull();
     setActiveFloorSpot(home, s);
-    expect(activeFloorSpot(s)).toEqual({ lat: 19.076, lon: 72.878 });
+    expect(activeFloorSpot(s)).toEqual({ lat: 19.0761, lon: 72.8775 });
     setActiveFloorSpot(null, s);
     expect(activeFloorSpot(s)).toBeNull();
   });

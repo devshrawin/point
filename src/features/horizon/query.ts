@@ -36,6 +36,9 @@ function approxDist(a: LatLon, b: LatLon): number {
   return Math.hypot(dx, dy);
 }
 
+/** Match radius at sample i: the caller's tolerance, but never less than the ray spacing there (1 deg is ~870 m at 50 km). */
+const tolAt = (h: HorizonProfile, i: number, tolM: number): number => Math.max(tolM, h.dists[i]! * ((h.azStepDeg * Math.PI) / 180));
+
 export interface SkylinePeak {
   poi: Poi;
   az: number;
@@ -54,7 +57,7 @@ export function peakOnHorizon(h: HorizonProfile, az: number, pois: readonly Poi[
     const p = horizonPoint(h, i);
     for (const poi of pois) {
       const o = approxDist(p, poi);
-      if (o <= tolM && (!best || o < best.offsetM)) {
+      if (o <= tolAt(h, i, tolM) && (!best || o < best.offsetM)) {
         best = { poi, az: i * h.azStepDeg, alt: h.angles[i]!, offsetM: o };
       }
     }
@@ -69,7 +72,7 @@ export function skylinePeaks(h: HorizonProfile, pois: readonly Poi[], tolM = 300
     const p = horizonPoint(h, i);
     for (const poi of pois) {
       const o = approxDist(p, poi);
-      if (o > tolM) continue;
+      if (o > tolAt(h, i, tolM)) continue;
       const cur = best.get(poi.id);
       if (!cur || o < cur.offsetM) best.set(poi.id, { poi, az: i * h.azStepDeg, alt: h.angles[i]!, offsetM: o });
     }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { confidenceWords, directionWord, friendlyDistance, poiOnAimName, roughDistance, shortDistance, type UiTarget } from './hud';
 import type { Poi } from '../features/ar';
 import { destination } from '../geo/math';
+import { formatDistance } from './dom';
 
 describe('friendlyDistance', () => {
   it('speaks in plain words', () => {
@@ -28,6 +29,26 @@ describe('shortDistance', () => {
     expect(shortDistance(3000)).toBe('3.0 km');
     expect(shortDistance(12_440)).toBe('12.4 km');
     expect(shortDistance(134_200)).toBe('134 km');
+  });
+});
+
+describe('distance unit boundaries', () => {
+  it('never says "1000 m" or "10.0 km"', () => {
+    expect(friendlyDistance(996)).toBe('1.0 km away');
+    expect(friendlyDistance(999.6)).toBe('1.0 km away');
+    expect(friendlyDistance(994)).toBe('about 990 m away');
+    expect(friendlyDistance(9999)).toBe('10 km away');
+    expect(roughDistance(990)).toBe('about 1 km away');
+    expect(roughDistance(9800)).toBe('about 10 km away');
+    expect(shortDistance(996)).toBe('1.0 km');
+    expect(shortDistance(99_999)).toBe('100 km');
+    expect(formatDistance(999.6)).toBe('1.00 km');
+    expect(formatDistance(9999)).toBe('10.0 km');
+  });
+  it('survives junk', () => {
+    expect(friendlyDistance(NaN)).toBe('distance unknown');
+    expect(friendlyDistance(-5)).toBe('about 5 m away');
+    expect(shortDistance(Infinity)).toBe('?');
   });
 });
 

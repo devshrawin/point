@@ -252,3 +252,46 @@ describe('gallery storage', () => {
     expect(await g.list()).toHaveLength(1);
   });
 });
+
+describe('withFallback degraded reads', () => {
+  const blob = new Blob(['x']);
+  const mkPrimary = (mem: ReturnType<typeof createMemoryStore>, failWrites: { on: boolean }) =>
+    ({
+      ...mem,
+      persistent: true,
+      reset: () => undefined,
+      putEvict: async (sh: Parameters<ShotStore['putEvict']>[0], m: number) => {
+        if (failWrites.on) throw new Error('QuotaExceededError');
+        return mem.putEvict(sh, m);
+      },
+    }) as unknown as ShotStore & { reset(): void };
+
+  it('keeps previously stored shots visible after a write failure and merges new in-memory ones', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const disk = createMemoryStore();
+    const flag = { on: false };
+    const g = createGallery(withFallback(mkPrimary(disk, flag), createMemoryStore()));
+    const old = await g.add({ blob, thumbBlob: blob, meta: info(), createdAt: 1 });
+    flag.on = true;
+    const fresh = await g.add({ blob, thumbBlob: blob, meta: info(), createdAt: 2 });
+    expect(g.persistent).toBe(false);
+    expect((await g.listSummaries()).map((s) => s.id)).toEqual([fresh.id, old.id]);
+    expect((await g.get(old.id))?.id).toBe(old.id);
+    await g.remove(old.id);
+    expect((await g.listSummaries()).map((s) => s.id)).toEqual([fresh.id]);
+    warn.mockRestore();
+  });
+
+  it('writes to the primary again once it works and nothing is memory-only', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const flag = { on: true };
+    const g = createGallery(withFallback(mkPrimary(createMemoryStore(), flag), createMemoryStore()));
+    const a = await g.add({ blob, thumbBlob: blob, meta: info(), createdAt: 1 });
+    expect(g.persistent).toBe(false);
+    await g.remove(a.id); // memory is empty again
+    flag.on = false;
+    await g.add({ blob, thumbBlob: blob, meta: info(), createdAt: 2 });
+    expect(g.persistent).toBe(true);
+    warn.mockRestore();
+  });
+});

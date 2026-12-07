@@ -25,7 +25,8 @@ const str = (v: unknown): string | undefined => {
 /** readsb-style JSON (adsb.lol, airplanes.live, adsbexchange v2). */
 export function parseReadsb(json: unknown, nowMs: number): Aircraft[] {
   const root = json as Json | null;
-  const list = (root?.ac ?? root?.aircraft) as unknown;
+  // An explicit `"ac": null` (nothing in range) is an empty sky, not a malformed payload.
+  const list: unknown = Array.isArray(root?.ac) ? root!.ac : Array.isArray(root?.aircraft) ? root!.aircraft : root?.ac === null || root?.aircraft === null ? [] : undefined;
   if (!Array.isArray(list)) throw new Error('unexpected readsb payload');
   // Ages (`seen`, `seen_pos`) are relative to the server's clock. Anchor them to OUR receive clock
   // (`nowMs`) instead of the server's `now`, so a skewed phone clock cannot mis-extrapolate positions.
@@ -117,11 +118,27 @@ export const airplanesLive: Provider = {
 };
 
 /**
+ * Cleans up a pasted Helper address: trims and drops inner whitespace, adds the missing `https://`,
+ * upgrades `http://` to `https://` (the page is https, so an http helper would be blocked as mixed
+ * content; localhost/private hosts are left alone for development), drops `?query`/`#hash` and trailing
+ * slashes. Returns '' for empty input.
+ */
+export function normalizeHelperUrl(raw: string): string {
+  let u = (raw ?? '').replace(/\s+/g, '');
+  if (!u) return '';
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = `https://${u.replace(/^\/+/, '')}`;
+  u = u.replace(/[?#].*$/, '').replace(/\/+$/, '');
+  const m = /^http:\/\/([^/:]+)/i.exec(u);
+  if (m && !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|.*\.local$)/i.test(m[1]!)) u = `https://${u.slice(7)}`;
+  return u;
+}
+
+/**
  * CORS proxy (see proxy/worker.js): GET `${base}/?lat=&lon=&nm=`. The upstream may be adsb.lol (`ac`)
  * or adsb.fi (`aircraft`); parseReadsb accepts both keys.
  */
 export function proxyProvider(baseUrl: string): Provider {
-  const base = baseUrl.trim().replace(/\/+$/, '');
+  const base = normalizeHelperUrl(baseUrl);
   return {
     id: 'proxy',
     name: 'adsb.lol / adsb.fi via proxy',
@@ -158,7 +175,7 @@ export class HttpError extends Error {
     public status: number,
     public retryAfterMs?: number,
   ) {
-    super(`HTTP ${status}`);
+    super(`HTTP ${status}${status === 429 ? ' (rate limited)' : status === 403 || status === 401 ? ' (access denied)' : status >= 500 ? ' (server error)' : ''}`);
   }
 }
 
@@ -188,6 +205,8 @@ export interface AircraftSource {
 interface ProviderState {
   failures: number;
   blockedUntil: number;
+  /** Most recent error of this provider (cleared on success). */
+  error?: unknown;
 }
 
 export function createAircraftSource(opts: SourceOptions = {}): AircraftSource {
@@ -205,7 +224,13 @@ export function createAircraftSource(opts: SourceOptions = {}): AircraftSource {
 
   async function request(p: Provider, url: string): Promise<Aircraft[]> {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : undefined;
+    let timedOut = false;
+    const timer = ctrl
+      ? setTimeout(() => {
+          timedOut = true;
+          ctrl.abort();
+        }, timeoutMs)
+      : undefined;
     try {
       // No custom headers: keeps the request CORS-"simple" (no preflight).
       const res = await doFetch(url, { signal: ctrl?.signal });
@@ -213,7 +238,17 @@ export function createAircraftSource(opts: SourceOptions = {}): AircraftSource {
         const ra = Number(res.headers?.get?.('retry-after'));
         throw new HttpError(res.status, Number.isFinite(ra) && ra > 0 ? ra * 1000 : undefined);
       }
-      return p.parse(await res.json(), now());
+      let body: unknown;
+      try {
+        body = await res.json();
+      } catch {
+        if (timedOut) throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)} s`);
+        throw new Error('Not aircraft data (the reply was not JSON)');
+      }
+      return p.parse(body, now());
+    } catch (e) {
+      if (timedOut && !(e instanceof HttpError)) throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)} s`);
+      throw e;
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -223,7 +258,6 @@ export function createAircraftSource(opts: SourceOptions = {}): AircraftSource {
     async fetchNearby(lat, lon, radiusKm) {
       const t = now();
       lastPollAt = t;
-      let lastErr: unknown = new Error('all providers backing off');
       for (const p of providers) {
         const st = state.get(p.id)!;
         if (st.blockedUntil > t) continue;
@@ -231,17 +265,25 @@ export function createAircraftSource(opts: SourceOptions = {}): AircraftSource {
           const aircraft = await request(p, p.buildUrl(lat, lon, radiusKm));
           st.failures = 0;
           st.blockedUntil = 0;
+          st.error = undefined;
           last = p.id;
           return { aircraft, provider: p.id };
         } catch (e) {
-          lastErr = e;
+          st.error = e;
           st.failures += 1;
           const exp = Math.min(max, base * 2 ** (st.failures - 1));
           const ra = e instanceof HttpError ? e.retryAfterMs ?? 0 : 0;
           st.blockedUntil = now() + Math.max(exp, Math.min(ra, max));
         }
       }
-      throw lastErr;
+      // Report the error of the highest-priority provider that has one (the user's own helper comes
+      // first), not whichever fallback happened to fail last: a CORS TypeError from a fallback must not
+      // hide the helper's real "HTTP 429".
+      for (const p of providers) {
+        const err = state.get(p.id)!.error;
+        if (err !== undefined) throw err;
+      }
+      throw new Error('all providers backing off');
     },
     nextAllowedAt() {
       const earliestProvider = Math.min(...[...state.values()].map((s) => s.blockedUntil));

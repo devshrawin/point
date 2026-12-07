@@ -13,14 +13,21 @@ export interface FloorSpot {
 }
 
 const KEY = 'point.floors.v1';
-/** A remembered floor applies within this distance of where it was set (rounding is ~±55 m). */
-export const SPOT_RADIUS_M = 120;
+/** A remembered floor applies within this distance of where it was set (rounding is ~±8 m). In a dense city the next
+ *  building is often 50 m away, so this must stay well below that plus typical GPS error. */
+export const SPOT_RADIUS_M = 60;
 const MAX_SPOTS = 40;
-/** ~100 m grid: 3 decimals of latitude ≈ 111 m. */
-const round3 = (v: number): number => Math.round(v * 1000) / 1000;
+/** ~11 m grid: 4 decimals of latitude. */
+const round3 = (v: number): number => Math.round(v * 10000) / 10000;
 
 type Store = Pick<Storage, 'getItem' | 'setItem'>;
-const defaultStore = (): Store | null => (typeof localStorage === 'undefined' ? null : localStorage);
+const defaultStore = (): Store | null => {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage; // property access throws when storage is blocked
+  } catch {
+    return null;
+  }
+};
 
 function isSpot(x: unknown): x is FloorSpot {
   if (!x || typeof x !== 'object') return false;
@@ -51,10 +58,10 @@ export function rememberedFloor(p: LatLon, store: Store | null = defaultStore())
   return best;
 }
 
-/** Remembers (or replaces) the floor for the ~100 m spot around p. */
+/** Remembers (or replaces) the floor for the spot around p. */
 export function rememberFloor(p: LatLon, floor: number, store: Store | null = defaultStore(), now = Date.now()): void {
   const at = { lat: round3(p.lat), lon: round3(p.lon) };
-  const spots = loadFloorSpots(store).filter((s) => haversine(at, s) > 1);
+  const spots = loadFloorSpots(store).filter((s) => haversine(at, s) > 15); // the same place (GPS wobble) replaces the old answer
   spots.push({ ...at, floor: Math.max(0, Math.round(floor)), t: now });
   spots.sort((a, b) => a.t - b.t);
   try {

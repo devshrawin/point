@@ -26,7 +26,8 @@ export const floorLabel = (f: number): string => (f <= 0 ? 'Ground' : `Floor ${f
 
 export function showFloorPrompt(host: HTMLElement, opts: FloorPromptOptions): FloorPrompt {
   const id = ++seq;
-  let floor = Math.max(0, Math.min(MAX_FLOOR, Math.round(opts.initial)));
+  host.querySelectorAll('.pt-floorq').forEach((n) => n.remove()); // never two cards at once
+  let floor = Number.isFinite(opts.initial) ? Math.max(0, Math.min(MAX_FLOOR, Math.round(opts.initial))) : 0;
   let closed = false;
   const titleId = `pt-floorq-title-${id}`;
   const hintId = `pt-floorq-hint-${id}`;

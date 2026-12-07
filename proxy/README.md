@@ -15,7 +15,7 @@ Then build the app with the proxy URL:
 VITE_AIRCRAFT_PROXY=https://point-aircraft-proxy.<you>.workers.dev npm run build
 ```
 
-or paste the URL in **Settings → Aircraft proxy URL** in the app.
+or paste the URL in **••• → Settings → Advanced → Helper address** in the app.
 
 ## Restrict origins (optional)
 
@@ -146,7 +146,8 @@ directly. `aircraft-paste.js` is a dependency-free Worker you can paste in the C
 1. Sign in at dash.cloudflare.com → **Workers & Pages** → **Create** → **Create Worker** → name it
    (e.g. `point-planes`) → **Deploy**.
 2. **Edit code** → select all, delete → paste the whole of `proxy/aircraft-paste.js` → **Deploy**.
-3. Copy the worker URL (`https://point-planes.<you>.workers.dev`).
+3. Copy the worker URL: it is shown at the top of the Worker's page in the dashboard (Workers & Pages → your worker), in the form `https://point-planes.<you>.workers.dev`.
+   Test it: open `https://point-planes.<you>.workers.dev/?lat=19.07&lon=72.87&nm=30` in a browser. JSON with an `ac` array (possibly empty) means it works; `400` means a parameter is missing.
 4. In Point: **••• → Settings → Advanced → Helper address** → paste the URL.
 5. **••• → Aircraft** on.
 

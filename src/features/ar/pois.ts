@@ -1,3 +1,4 @@
+import { postOverpass } from '../../geo/buildings';
 import { haversine } from '../../geo/math';
 export type PoiKind = 'peak' | 'volcano' | 'saddle' | 'tower' | 'landmark' | 'building' | 'place';
 
@@ -35,15 +36,8 @@ export const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
 
 export type OverpassFetcher = (query: string) => Promise<unknown>;
 
-export const defaultFetcher: OverpassFetcher = async (query) => {
-  const res = await fetch(OVERPASS_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ data: query }).toString(),
-  });
-  if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
-  return res.json();
-};
+/** POSTs to Overpass with a timeout, falling back to mirrors on 429/5xx/network errors. */
+export const defaultFetcher: OverpassFetcher = (query) => postOverpass(query);
 
 export function buildQuery(lat: number, lon: number, farRadius = 30000, nearRadius = 5000): string {
   const far = `(around:${Math.round(farRadius)},${lat.toFixed(5)},${lon.toFixed(5)})`;
@@ -118,6 +112,13 @@ export function parseOverpass(json: unknown): Poi[] {
     const h = parseMeters(t.height);
     if (h !== undefined && kind !== 'peak' && kind !== 'volcano' && kind !== 'saddle' && kind !== 'place') {
       poi.heightAboveGround = h;
+    }
+    // The same object is often mapped as both a node and a way/relation: keep one per name+kind within 100 m.
+    const dup = out.find((q) => q.name === name && q.kind === kind && haversine(q, poi) < 100);
+    if (dup) {
+      if (dup.elev === undefined && poi.elev !== undefined) dup.elev = poi.elev;
+      if (dup.heightAboveGround === undefined && poi.heightAboveGround !== undefined) dup.heightAboveGround = poi.heightAboveGround;
+      continue;
     }
     out.push(poi);
   }
@@ -274,6 +275,10 @@ export function createPoiService(opts: PoiServiceOptions = {}): PoiService {
 
   async function load(lat: number, lon: number, key: string): Promise<Poi[]> {
     const json = await fetcher(buildQuery(lat, lon, opts.farRadiusM, opts.nearRadiusM));
+    // Overpass answers 200 with a `remark` and no/partial elements when the query timed out or ran out of memory:
+    // caching that as "no places here" would hide every POI for the whole TTL.
+    const remark = (json as { remark?: unknown } | null)?.remark;
+    if (typeof remark === 'string' && /error|timed out|out of memory/i.test(remark)) throw new Error(`Overpass: ${remark}`);
     const pois = parseOverpass(json);
     if (opts.elevationAt) {
       const el = opts.elevationAt;

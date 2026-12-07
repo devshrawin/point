@@ -3,6 +3,8 @@ import type { Aircraft } from './types';
 
 export const MAX_EXTRAPOLATE_S = 30;
 export const SMOOTH_MS = 2000;
+/** Aircraft whose last fix is older than this are dropped (stale data / polling stopped): they would hang frozen in the sky. */
+export const STALE_S = 90;
 
 /**
  * Dead-reckon an aircraft to `nowMs` (age capped at 30 s). `lastSeenTs` must be on the client clock
@@ -67,7 +69,10 @@ export class Extrapolator {
 
   get(nowMs: number): Aircraft[] {
     const out: Aircraft[] = [];
-    for (const [id, a] of this.data) out.push(this.displayed(a, this.offsets.get(id), nowMs));
+    for (const [id, a] of this.data) {
+      if (nowMs - a.lastSeenTs > STALE_S * 1000) continue;
+      out.push(this.displayed(a, this.offsets.get(id), nowMs));
+    }
     return out;
   }
 }

@@ -71,7 +71,7 @@ const FLOOR_ASK_MS = 20_000;
 /** A building with at least this many storeys makes "on the ground" from GPS suspicious. */
 const TALL_BUILDING_LEVELS = 4;
 /** A floor set at one spot stops applying once the (smoothed) position is this far away, plus its accuracy (m). */
-const FLOOR_SPOT_LEAVE_M = 300;
+const FLOOR_SPOT_LEAVE_M = 80;
 /** Look up the building the user is in again after moving this far (m) / at most this often (ms). */
 const HOME_BUILDING_MOVE_M = 40;
 const HOME_BUILDING_MIN_MS = 30_000;
@@ -350,7 +350,7 @@ export function mountApp(root: HTMLElement): void {
       Object.assign(settings, s);
       scheduleApplySettings();
     },
-    { getSunPose, getAutoHeight: () => heightTracker.estimate(groundElev) },
+    { getSunPose, getAutoHeight: () => stickyEstimate() },
   );
   const locksSheet = new LocksSheet(() => locks, {
     onDelete(id) {
@@ -560,7 +560,7 @@ export function mountApp(root: HTMLElement): void {
     const here = { lat: pos.lat, lon: pos.lon };
     let ground: number;
     try {
-      ground = await terrain.getElevation(here.lat, here.lon, 12);
+      ground = await terrain.getGroundElevation(here.lat, here.lon, 12);
     } catch {
       return; // no elevation: leave visibility as is (POIs stay visible)
     }
@@ -604,7 +604,7 @@ export function mountApp(root: HTMLElement): void {
     const ctl = new AbortController();
     const t = (horizonTerrain ??= new Terrain(undefined, { maxBytes: 20 * 1024 * 1024 }));
     const promise = (async () => {
-      const ground = groundElev !== null && groundAt && haversine(groundAt, here) < 25 ? groundElev : await t.getElevation(here.lat, here.lon, 12);
+      const ground = groundElev !== null && groundAt && haversine(groundAt, here) < 25 ? groundElev : await t.getGroundElevation(here.lat, here.lon, 12);
       const h = await computeHorizon({
         lat: here.lat,
         lon: here.lon,
@@ -1008,6 +1008,22 @@ export function mountApp(root: HTMLElement): void {
     };
   }
 
+  /**
+   * heightTracker.estimate, but when its samples have expired (iOS stops emitting fixes while you stand still)
+   * keep the last good GPS-derived estimate until the position moves more than 50 m.
+   */
+  let lastGoodEst: { est: ReturnType<HeightTracker['estimate']>; at: LatLon } | null = null;
+  function stickyEstimate(): ReturnType<HeightTracker['estimate']> {
+    const est = heightTracker.estimate(groundElev);
+    if (est.source === 'gps' && est.confidence !== 'none') {
+      if (pos) lastGoodEst = { est, at: { lat: pos.lat, lon: pos.lon } };
+      return est;
+    }
+    if (lastGoodEst && pos && haversine(lastGoodEst.at, pos) <= 50) return lastGoodEst.est;
+    lastGoodEst = null;
+    return est;
+  }
+
   const eyeElev = (): number => (groundElev ?? pos?.altitude ?? 0) + effectiveEyeHeight();
 
   /** Single source of the observer's eye height above ground (m): GPS-derived when auto, else the manual setting. */
@@ -1017,7 +1033,7 @@ export function mountApp(root: HTMLElement): void {
 
   /** Re-estimate height above ground from collected GPS altitude; adopt only meaningful (>2 m) changes. */
   function updateAutoHeight(): void {
-    const est = heightTracker.estimate(groundElev);
+    const est = stickyEstimate();
     if (est.source !== 'gps' || est.confidence === 'none') return;
     const next = est.heightM > 3 ? est.heightM : null; // ~ground: use the user's standing eye height
     if ((next === null) === (autoHeight === null) && (next === null || Math.abs(next - autoHeight!) <= 2)) return;
@@ -1041,7 +1057,7 @@ export function mountApp(root: HTMLElement): void {
   /** What the More sheet's floor row says: GPS (sure / best guess), set by the user, still detecting, or nothing usable. */
   function heightStatus(): HeightState {
     if (settings.eyeHeightMode === 'manual') return 'manual';
-    const est = heightTracker.estimate(groundElev);
+    const est = stickyEstimate();
     if (est.source === 'gps' && est.confidence !== 'none') {
       if (est.floor === 0 && insideTallBuilding()) return 'guess'; // "ground" inside a tower: doubtful
       return est.confidence === 'good' ? 'gps' : 'guess';
@@ -1122,7 +1138,7 @@ export function mountApp(root: HTMLElement): void {
    */
   function checkFloorPrompt(): void {
     if (floorAsked || !pos || !firstFixAt || settings.eyeHeightMode === 'manual' || Date.now() - firstFixAt < floorAskDelay) return;
-    const est = heightTracker.estimate(groundElev);
+    const est = stickyEstimate();
     const tall = insideTallBuilding();
     const usable = est.source === 'gps' && est.confidence !== 'none';
     if (usable && !(est.floor === 0 && tall)) return;
@@ -1146,7 +1162,7 @@ export function mountApp(root: HTMLElement): void {
   /** Height readouts for "Technical details" (so a screenshot says why the floor is what it is). */
   function heightTech(): Record<string, string> {
     const d = heightTracker.diag();
-    const est = heightTracker.estimate(groundElev);
+    const est = stickyEstimate();
     const b = homeBuilding?.b;
     const out: Record<string, string> = {
       'GPS altitude': d.altitude === null ? 'none from device' : `${d.altitude.toFixed(1)} m (${platform === 'ios' ? 'sea level' : 'ellipsoid'})`,
@@ -1167,7 +1183,7 @@ export function mountApp(root: HTMLElement): void {
     groundBusy = true;
     const at = { lat: p.lat, lon: p.lon };
     terrain
-      .getElevation(p.lat, p.lon, 12)
+      .getGroundElevation(p.lat, p.lon, 12)
       .then((v) => {
         const changed = groundElev === null || Math.abs(v - groundElev) > GROUND_RECHECK_M;
         groundElev = v;

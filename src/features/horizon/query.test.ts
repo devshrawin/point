@@ -39,6 +39,16 @@ describe('query', () => {
     expect(skylinePeaks(h, pois).map((x) => x.poi.id)).toEqual(['b']);
   });
 
+  it('peak matching tolerance grows with the ray spacing (a far peak is still found between rays)', () => {
+    const h = profile(() => 2, 47, 8, 50000); // 1 deg rays are ~870 m apart at 50 km
+    const p = destination({ lat: 47, lon: 8 }, 90, 50000);
+    const off = destination(p, 0, 600); // 600 m beside the ray
+    const pois: Poi[] = [{ id: 'f', name: 'FarPeak', kind: 'peak', lat: off.lat, lon: off.lon }];
+    expect(peakOnHorizon(h, 90, pois)?.poi.name).toBe('FarPeak');
+    expect(skylinePeaks(h, pois).map((x) => x.poi.id)).toEqual(['f']);
+    expect(skylinePeaks(h, pois, 100).length).toBe(1);
+  });
+
   it('visible sunset is earlier with a ridge in the west', () => {
     const date = new Date('2024-06-21T12:00:00Z');
     const flat = profile(() => 0, 47, 8);

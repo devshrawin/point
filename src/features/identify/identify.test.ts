@@ -25,6 +25,10 @@ describe('geometry', () => {
     expect(identifyUrl('https://w.dev/')).toBe('https://w.dev/identify');
     expect(identifyUrl('https://w.dev/identify')).toBe('https://w.dev/identify');
   });
+  it('identifyUrl cleans a pasted helper address (scheme, spaces, http, query)', () => {
+    expect(identifyUrl(' w.dev ')).toBe('https://w.dev/identify');
+    expect(identifyUrl('http://w.dev/?lat=1')).toBe('https://w.dev/identify');
+  });
 });
 
 describe('identifyTarget', () => {
@@ -82,6 +86,12 @@ describe('identifyTarget', () => {
     const p = kind(run(hang, { signal: ac.signal }));
     ac.abort();
     expect((await p)?.kind).toBe('aborted');
+  });
+  it('a cancel while the body is being read is "aborted", not an invalid response', async () => {
+    const ac = new AbortController();
+    const f = (async () =>
+      ({ ok: true, status: 200, headers: new Headers(), json: () => { ac.abort(); return Promise.reject(new DOMException('x', 'AbortError')); } })) as never;
+    expect((await kind(run(f, { signal: ac.signal })))?.kind).toBe('aborted');
   });
   it('capture errors carry a specific message', async () => {
     const e = await kind(identifyTarget({ proxyUrl: 'https://w.dev', context, video: { videoWidth: 0, videoHeight: 0 } as HTMLVideoElement }));

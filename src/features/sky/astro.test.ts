@@ -185,3 +185,58 @@ describe('moon', () => {
     expect(moonPosition(m.rise!, GRN.lat, GRN.lon).geometricAltitude).toBeCloseTo(-0.833, 1);
   });
 });
+
+describe('sun times: independent hour-angle check + known tables', () => {
+  const deg = Math.PI / 180;
+  // Independent of the crossing search: cos H0 = (sin h0 - sin(lat) sin(dec)) / (cos(lat) cos(dec)); sunrise/sunset = solar noon -/+ H0/15 h.
+  const analytic = (date: Date, lat: number, lon: number) => {
+    const t = sunTimes(date, lat, lon);
+    const dec = sunCoords(t.solarNoon).dec * deg;
+    const c = (Math.sin(-0.833 * deg) - Math.sin(lat * deg) * Math.sin(dec)) / (Math.cos(lat * deg) * Math.cos(dec));
+    const h0 = Math.acos(c) / deg / 15;
+    return { rise: t.solarNoon.getTime() - h0 * 3_600_000, set: t.solarNoon.getTime() + h0 * 3_600_000, t };
+  };
+  const places: [string, number, number, string][] = [
+    ['Mumbai', 19.076, 72.8777, '2024-06-21T08:00:00Z'],
+    ['Mumbai (Dec)', 19.076, 72.8777, '2024-12-21T08:00:00Z'],
+    ['Zurich', 47.3769, 8.5417, '2024-06-21T10:00:00Z'],
+    ['Zurich (Dec)', 47.3769, 8.5417, '2024-12-21T10:00:00Z'],
+    ['Cape Town', -33.9249, 18.4241, '2024-06-21T10:00:00Z'],
+    ['Sydney', -33.8688, 151.2093, '2024-12-21T02:00:00Z'],
+    ['Reykjavik', 64.1466, -21.9426, '2024-03-20T12:00:00Z'],
+  ];
+  for (const [name, lat, lon, iso] of places) {
+    it(`${name}: sunrise/sunset agree with the closed-form hour angle (<1.5 min)`, () => {
+      const a = analytic(new Date(iso), lat, lon);
+      expect(Math.abs(a.t.sunrise!.getTime() - a.rise) / 60_000).toBeLessThan(1.5);
+      expect(Math.abs(a.t.sunset!.getTime() - a.set) / 60_000).toBeLessThan(1.5);
+    });
+  }
+
+  it('Mumbai 2024-06-21 (IST = UTC+5:30): sunrise 06:02, sunset 19:19 (timeanddate, +-2 min)', () => {
+    const t = sunTimes(new Date('2024-06-21T08:00:00Z'), 19.076, 72.8777);
+    expect(minutes(t.sunrise!, '2024-06-21T00:32:00Z')).toBeLessThan(2);
+    expect(minutes(t.sunset!, '2024-06-21T13:49:00Z')).toBeLessThan(2);
+  });
+
+  it('Sydney 2024-06-21 (AEST = UTC+10): sunrise 07:00, sunset 16:54 (+-2 min); sun is NORTH at noon', () => {
+    const t = sunTimes(new Date('2024-06-21T02:00:00Z'), -33.8688, 151.2093);
+    expect(minutes(t.sunrise!, '2024-06-20T21:00:00Z')).toBeLessThan(2);
+    expect(minutes(t.sunset!, '2024-06-21T06:54:00Z')).toBeLessThan(2);
+    const noon = sunPosition(t.solarNoon, -33.8688, 151.2093);
+    expect(Math.min(noon.azimuth, 360 - noon.azimuth)).toBeLessThan(1);
+  });
+
+  it('Tromso midnight sun / polar night and sun never below the horizon on 2024-06-21', () => {
+    expect(sunTimes(new Date('2024-06-21T10:00:00Z'), 69.65, 18.96).polar).toBe('day');
+    expect(sunTimes(new Date('2024-12-21T10:00:00Z'), 69.65, 18.96).polar).toBe('night');
+    expect(sunPosition(new Date('2024-06-21T22:30:00Z'), 69.65, 18.96).altitude).toBeGreaterThan(0);
+  });
+
+  it('the same instant gives the same sunset in every device time zone (times are absolute instants)', () => {
+    const t = sunTimes(new Date('2024-03-31T10:00:00Z'), 47.3769, 8.5417); // DST switch day in Europe
+    // 2024-03-31 Zurich: sunset ~19:54 CEST (UTC+2) = 17:54 UTC
+    expect(minutes(t.sunset!, '2024-03-31T17:54:00Z')).toBeLessThan(3);
+    expect(t.sunset!.toLocaleTimeString('en-GB', { timeZone: 'Europe/Zurich', hour12: false }).slice(0, 5)).toBe('19:54');
+  });
+});
