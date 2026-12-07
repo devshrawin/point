@@ -71,7 +71,7 @@ const nf = new Intl.NumberFormat('en-US');
 /** "12.4 km", "350 m", "about 12 km". */
 export function moreDistance(m: number, rough: boolean): string {
   let s: string;
-  if (m < 1000) s = `${nf.format(Math.max(10, Math.round(m / 10) * 10))} m`;
+  if (m < 995) s = `${nf.format(Math.max(10, Math.round(m / 10) * 10))} m`;
   else if (m < 100_000) s = `${(rough && m >= 10_000 ? Math.round(m / 1000) : Math.round(m / 100) / 10).toLocaleString('en-US')} km`;
   else s = `${nf.format(Math.round(m / 1000))} km`;
   return rough ? `about ${s}` : s;

@@ -52,6 +52,16 @@ describe('distance unit boundaries', () => {
   });
 });
 
+describe('poiOnAim with a bad distance', () => {
+  it('returns null for NaN distance', () => {
+    const obs = { lat: 46.5, lon: 8 };
+    const p = destination(obs, 0, 3000);
+    const poi = { id: 'x', name: 'Peak', lat: p.lat, lon: p.lon, kind: 'peak' } as unknown as Poi;
+    expect(poiOnAimName([poi], obs, { lat: p.lat, lon: p.lon, distance: NaN })).toBeNull();
+    expect(poiOnAimName([poi], obs, { lat: p.lat, lon: p.lon, distance: 3000 })).toBe('Peak');
+  });
+});
+
 describe('directionWord', () => {
   it('names all 16 points and wraps', () => {
     expect(directionWord(0)).toBe('north');
