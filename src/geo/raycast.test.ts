@@ -179,8 +179,9 @@ describe('buildings', () => {
       return { elements: [] };
     });
     await store.load(origin, 0, 1000);
+    const n = calls;
     await store.load(origin, 0, 1000);
-    expect(calls).toBe(1);
+    expect(calls).toBe(n);
   });
 });
 
@@ -353,16 +354,19 @@ describe('audit fixes: buildings', () => {
     expect(list.length).toBe(1);
   });
 
-  it('initial load covers 2 km around origin in a single query', async () => {
-    let calls = 0;
-    const store = new BuildingStore(async () => {
-      calls++;
+  it('first load fetches only the ~300 m neighbourhood: a few small per-cell queries, not a 4x4 km block', async () => {
+    const queries: string[] = [];
+    const store = new BuildingStore(async (q) => {
+      queries.push(q);
       return { elements: [] };
     });
-    await store.load(origin, 0, 300);
-    await store.load(origin, 270, 1500);
-    await store.load(origin, 135, 1900);
-    expect(calls).toBe(1);
+    await store.load(origin, 0, 100);
+    expect(queries.length).toBeLessThanOrEqual(4);
+    for (const q of queries) {
+      expect(q).toMatch(/^\[out:json\]\[timeout:\d+\]\[maxsize:\d+\];/);
+      expect(q).toContain('out tags geom qt');
+      expect(q.match(/\(\d+\.\d+,\d+\.\d+,\d+\.\d+,\d+\.\d+\)/g)).toHaveLength(2); // one bbox for ways, one for relations
+    }
   });
 
   it('indexes by bbox cells: a building crossing a cell boundary is found from the other cell', async () => {
@@ -374,7 +378,7 @@ describe('audit fixes: buildings', () => {
       { lat: 46.501, lon: 8.0 },
     ];
     const store = new BuildingStore(async () => ({ elements: [{ type: 'way', id: 5, geometry }] }));
-    const list = await store.load({ lat: 46.505, lon: 8.00025 }, 0, 100);
+    const list = await store.load({ lat: 46.4975, lon: 8.00025 }, 0, 100);
     expect(list.map((b) => b.id)).toContain(5);
   });
 
@@ -384,14 +388,15 @@ describe('audit fixes: buildings', () => {
       let calls = 0;
       const store = new BuildingStore(async () => {
         calls++;
-        return calls === 1 ? { elements: [], remark: 'runtime error: Query timed out' } : { elements: [] };
+        return calls <= 4 ? { elements: [], remark: 'runtime error: Query timed out' } : { elements: [] }; // the whole first round fails
       });
       await expect(store.load(origin, 0, 500)).rejects.toThrow(/timed out/);
+      const n = calls;
       await expect(store.load(origin, 0, 500)).rejects.toThrow(/recently failed/); // backoff, no request
-      expect(calls).toBe(1);
+      expect(calls).toBe(n);
       vi.advanceTimersByTime(6000);
       await store.load(origin, 0, 500);
-      expect(calls).toBe(2);
+      expect(calls).toBeGreaterThan(n);
     } finally {
       vi.useRealTimers();
     }
@@ -403,7 +408,7 @@ describe('audit fixes: buildings', () => {
       let calls = 0;
       const store = new BuildingStore(async () => {
         calls++;
-        if (calls === 1) throw new OverpassError('Overpass HTTP 429', 60_000);
+        if (calls <= 4) throw new OverpassError('Overpass HTTP 429', 60_000); // the whole first round
         return { elements: [] };
       });
       await expect(store.load(origin, 0, 500)).rejects.toThrow(/429/);
@@ -411,7 +416,7 @@ describe('audit fixes: buildings', () => {
       await expect(store.load(origin, 0, 500)).rejects.toThrow(/recently failed/);
       vi.advanceTimersByTime(31_000);
       await store.load(origin, 0, 500);
-      expect(calls).toBe(2);
+      expect(calls).toBeGreaterThan(1);
     } finally {
       vi.useRealTimers();
     }

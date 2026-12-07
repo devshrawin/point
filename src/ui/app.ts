@@ -76,6 +76,8 @@ const FLOOR_SPOT_LEAVE_M = 80;
 /** A fix with a larger radius than this is "coarse" (cell / IP location). */
 const COARSE_FIX_M = 150;
 const COARSE_WAIT_MS = 15_000;
+/** Fixes worse than this never feed ground elevation / the height tracker. */
+const COARSE_MAX_M = 500;
 /** Look up the building the user is in again after moving this far (m) / at most this often (ms). */
 const HOME_BUILDING_MOVE_M = 40;
 const HOME_BUILDING_MIN_MS = 30_000;
@@ -133,7 +135,9 @@ export function mountApp(root: HTMLElement): void {
   let camW = 0;
   let camH = 0;
   let groundElev: number | null = null;
-  let lastGoodEst: { est: ReturnType<HeightTracker['estimate']>; at: LatLon } | null = null;
+  let lastGoodEst: { est: ReturnType<HeightTracker['estimate']>; at: LatLon; ground: number | null } | null = null;
+  let lastFixAt = 0;
+  let groundAcc: number | null = null;
   let groundAt: LatLon | null = null;
   let groundBusy = false;
   let sharedFly: LatLon | null = null;
@@ -581,7 +585,7 @@ export function mountApp(root: HTMLElement): void {
     const here = { lat: pos.lat, lon: pos.lon };
     let ground: number;
     try {
-      ground = await terrain.getGroundElevation(here.lat, here.lon, 12);
+      ground = await terrain.groundAt(here.lat, here.lon);
     } catch {
       return; // no elevation: leave visibility as is (POIs stay visible)
     }
@@ -625,7 +629,7 @@ export function mountApp(root: HTMLElement): void {
     const ctl = new AbortController();
     const t = (horizonTerrain ??= new Terrain(undefined, { maxBytes: 20 * 1024 * 1024 }));
     const promise = (async () => {
-      const ground = groundElev !== null && groundAt && haversine(groundAt, here) < 25 ? groundElev : await t.getGroundElevation(here.lat, here.lon, 12);
+      const ground = groundElev !== null && groundAt && haversine(groundAt, here) < 25 ? groundElev : await t.groundAt(here.lat, here.lon);
       const h = await computeHorizon({
         lat: here.lat,
         lon: here.lon,
@@ -1042,19 +1046,24 @@ export function mountApp(root: HTMLElement): void {
     };
   }
 
+  /** Remember the latest confident GPS estimate (called when new data arrives, never from getters). */
+  function noteEstimate(): void {
+    const est = heightTracker.estimate(groundElev);
+    if (est.source === 'gps' && est.confidence !== 'none' && pos) lastGoodEst = { est, at: { lat: pos.lat, lon: pos.lon }, ground: groundElev };
+  }
+
   /**
    * heightTracker.estimate, but when its samples have expired (iOS stops emitting fixes while you stand still)
-   * keep the last good GPS-derived estimate until the position moves more than 50 m.
+   * fall back to the last confident GPS estimate while still at that spot (<= 50 m), over the same ground
+   * (+-3 m) and with a fix in the last 10 minutes. Pure: it never writes state.
    */
   function stickyEstimate(): ReturnType<HeightTracker['estimate']> {
     const est = heightTracker.estimate(groundElev);
-    if (est.source === 'gps' && est.confidence !== 'none') {
-      if (pos) lastGoodEst = { est, at: { lat: pos.lat, lon: pos.lon } };
-      return est;
-    }
-    if (lastGoodEst && pos && haversine(lastGoodEst.at, pos) <= 50) return lastGoodEst.est;
-    lastGoodEst = null;
-    return est;
+    if (est.source === 'gps' && est.confidence !== 'none') return est;
+    const g = lastGoodEst;
+    if (!g || !pos || Date.now() - lastFixAt > 10 * 60_000 || haversine(g.at, pos) > 50) return est;
+    if ((g.ground === null) !== (groundElev === null) || (g.ground !== null && groundElev !== null && Math.abs(g.ground - groundElev) > 3)) return est;
+    return g.est;
   }
 
   const eyeElev = (): number => (groundElev ?? pos?.altitude ?? 0) + effectiveEyeHeight();
@@ -1068,7 +1077,7 @@ export function mountApp(root: HTMLElement): void {
   function updateAutoHeight(): void {
     const est = stickyEstimate();
     if (est.source !== 'gps' || est.confidence === 'none') return;
-    const next = est.heightM > 3 ? est.heightM : null; // ~ground: use the user's standing eye height
+    const next = est.heightM > 4 ? est.heightM : null; // ~ground: use the user's standing eye height
     if ((next === null) === (autoHeight === null) && (next === null || Math.abs(next - autoHeight!) <= 2)) return;
     autoHeight = next;
     estimator.invalidate();
@@ -1212,16 +1221,20 @@ export function mountApp(root: HTMLElement): void {
   }
 
   function updateGround(p: Position): void {
-    if (groundBusy || (groundAt && haversine(groundAt, p) < 25)) return;
+    if (p.accuracy > COARSE_MAX_M) return; // a city-level fix would cache the wrong ground height
+    const better = groundAcc !== null && p.accuracy * 2 < groundAcc;
+    if (groundBusy || (groundAt && haversine(groundAt, p) < 25 && !better)) return;
     groundBusy = true;
     const at = { lat: p.lat, lon: p.lon };
     terrain
-      .getGroundElevation(p.lat, p.lon, 12)
+      .groundAt(p.lat, p.lon)
       .then((v) => {
         const changed = groundElev === null || Math.abs(v - groundElev) > GROUND_RECHECK_M;
         groundElev = v;
         groundAt = at;
+        groundAcc = p.accuracy;
         dirty = true;
+        noteEstimate();
         updateAutoHeight();
         if (changed && pois.length > 0) void computeVisibility();
       })
@@ -1438,7 +1451,8 @@ export function mountApp(root: HTMLElement): void {
         declAt = { lat: p.lat, lon: p.lon };
         orientation.setLocation(p.lat, p.lon);
       }
-      heightTracker.add(p.lat, p.lon, p.altitude, p.altitudeAccuracy ?? null);
+      if (p.accuracy <= COARSE_MAX_M) heightTracker.add(p.lat, p.lon, p.altitude, p.altitudeAccuracy ?? null);
+      noteEstimate();
       checkFloorSpot(p);
       updateHomeBuilding(p);
       updateAutoHeight();
@@ -1448,6 +1462,7 @@ export function mountApp(root: HTMLElement): void {
     }
     geo.onPosition((p) => {
       pos = p;
+      lastFixAt = Date.now();
       debugUi.setPos(p.lat, p.lon);
       dirty = true;
       onFix(p);
@@ -1536,6 +1551,7 @@ export function mountApp(root: HTMLElement): void {
           lat: pos.lat,
           lon: pos.lon,
           eyeHeight: effectiveEyeHeight(),
+          gpsAccuracyM: pos.accuracy,
           bearing: cp.heading,
           pitch: cp.pitch,
           accuracyDeg: o.accuracyDeg,

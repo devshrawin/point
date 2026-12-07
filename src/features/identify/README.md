@@ -45,7 +45,13 @@ const btn = createIdentifyButton(controlsEl, {
 
 Settings: reuse the aircraft proxy URL (same worker); the client appends `/identify`. The
 worker needs `ANTHROPIC_API_KEY` and `ALLOWED_ORIGINS` (it refuses `/identify` otherwise).
-Privacy: frame + location leave the device on every tap — keep the consent prompt.
+Privacy: the camera frame itself (JPEG) and a coarse location leave the device on every tap; keep the consent prompt.
+Consent is stored per provider (`point.identify.consent` = `1:claude` | `1:gemini` | `1:gemini-key`) and re-asked when the
+provider changes (helper vs Google directly). One consistent model for the context: the user position is rounded to a
+0.001 degree grid (~110 m); target lat/lon use the same grid; the exact target distance is NOT sent; per-POI distance is
+bucketed (50 m below 1 km, else 100 m) and bearing rounded to 5 degrees, both computed from the ROUNDED user position.
+Heading/pitch are sent to 0.1 degree. Residual: heading + target + a bucketed distance still localises the user to roughly
+the grid cell (tens of metres to ~100 m), by design; it cannot be better than the 110 m grid.
 
 
 ## Providers (Claude / Gemini)

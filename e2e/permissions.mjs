@@ -137,7 +137,8 @@ try {
     assert.ok(await visible(page, 'manual-controls'), 'manual controls offered');
     await shot(page, '05-motion-denied');
     await set(page, 'mock.motion', 'granted');
-    await page.locator('[data-testid="motion-reload"]').click();
+    await page.locator('[data-testid="motion-reload"]').click({ noWaitAfter: true });
+    await page.locator('[data-testid="start-screen"]').waitFor();
     await start(page);
     assert.equal(await visible(page, 'motion-denied'), false, 'motion banner gone after granting + reload');
     await context.close();

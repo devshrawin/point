@@ -3,7 +3,7 @@
  * what to show in view, saved pins / settings, and a collapsed "Technical details" block.
  * refresh() is cheap (text/attribute writes only when values change) so it can run at 4 Hz while open.
  */
-import { el } from './dom';
+import { el, KM_FROM_M } from './dom';
 import { disclosure } from './disclosure';
 import { createShell, glabel, group, icon, iconBox, setAttr, setHidden, setText, switchRow, type IconName, type SwitchRow } from './sheetKit';
 import './more.css'; // after sheetKit so it overrides the shared sheet.css
@@ -73,7 +73,7 @@ const nf = new Intl.NumberFormat('en-US');
 /** "12.4 km", "350 m", "about 12 km". */
 export function moreDistance(m: number, rough: boolean): string {
   let s: string;
-  if (m < 995) s = `${nf.format(Math.max(10, Math.round(m / 10) * 10))} m`;
+  if (m < KM_FROM_M) s = `${nf.format(Math.max(10, Math.round(m / 10) * 10))} m`;
   else if (m < 100_000) s = `${(rough && m >= 10_000 ? Math.round(m / 1000) : Math.round(m / 100) / 10).toLocaleString('en-US')} km`;
   else s = `${nf.format(Math.round(m / 1000))} km`;
   return rough ? `about ${s}` : s;

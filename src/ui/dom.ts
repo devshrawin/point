@@ -18,10 +18,13 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+/** Below this many metres distances are shown in m, from here on in km (so nothing reads "1000 m"). One boundary for every formatter. */
+export const KM_FROM_M = 995;
+
 export function formatDistance(m: number): string {
   if (!Number.isFinite(m)) return '?';
   m = Math.max(0, m);
-  if (m < 999.5) return `${Math.round(m)} m`;
+  if (m < KM_FROM_M) return `${Math.round(m)} m`;
   return m < 9995 ? `${(m / 1000).toFixed(2)} km` : `${(m / 1000).toFixed(1)} km`;
 }
 

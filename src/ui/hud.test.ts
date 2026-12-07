@@ -32,6 +32,16 @@ describe('shortDistance', () => {
   });
 });
 
+describe('one unit boundary for every formatter', () => {
+  it('switches m -> km at the same distance everywhere', () => {
+    for (const m of [994, 994.9, 995, 995.1, 999.4, 999.6]) {
+      const km = [formatDistance(m), shortDistance(m), friendlyDistance(m)].map((t) => /km/.test(t));
+      expect(new Set(km).size, `m=${m}`).toBe(1);
+      expect(km[0]).toBe(m >= 995);
+    }
+  });
+});
+
 describe('distance unit boundaries', () => {
   it('never says "1000 m" or "10.0 km"', () => {
     expect(friendlyDistance(996)).toBe('1.0 km away');

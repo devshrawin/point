@@ -473,24 +473,22 @@ export class Terrain {
     const centre = await this.getElevation(lat, lon, z, opts);
     const dLat = radiusM / 111_195;
     const dLon = dLat / Math.max(0.05, Math.cos((lat * Math.PI) / 180));
-    let min = centre;
     const probes: [number, number][] = [[lat + dLat, lon], [lat - dLat, lon], [lat, lon + dLon], [lat, lon - dLon]];
-    await Promise.all(
-      probes.map(async ([la, lo]) => {
-        try {
-          min = Math.min(min, await this.getElevation(la, lo, z, opts));
-        } catch {
-          /* neighbour unavailable: centre stands */
-        }
-      }),
-    );
-    return min;
+    // Neighbour unavailable (tile failed): ignored, the centre stands. (Reduce after all settle: no shared-min race.)
+    const vals = await Promise.all(probes.map(([la, lo]) => this.getElevation(la, lo, z, opts).catch((e: unknown) => {
+      if (opts.signal?.aborted) throw e;
+      return Infinity;
+    })));
+    // Opposite probes are averaged: a roof-inflated centre still reads as the surrounding ground, but a plain
+    // slope (N 2.5 m higher, S 2.5 m lower) does not drag the datum 2.5 m below the feet like a raw minimum would.
+    const pairs = [[vals[0]!, vals[1]!], [vals[2]!, vals[3]!]].map(([a, b]) => (Number.isFinite(a) && Number.isFinite(b) ? (a + b) / 2 : Infinity));
+    return Math.min(centre, ...pairs);
   }
 
   /**
    * THE ground datum under the observer, shared by the height estimate (GPS altitude - ground) and the
-   * ray-march start (ground + eye height) so both agree: lowest of the centre and four points 25 m away
-   * at GROUND_ZOOM, which ignores roof-inflated DEM cells. Use this, not getGroundElevation(…, 12).
+   * ray-march start (ground + eye height) so both agree: lowest of the centre and the two opposite-pair means of four points 25 m away
+   * at GROUND_ZOOM, which ignores roof-inflated DEM cells without a slope bias. Use this, not getGroundElevation(…, 12).
    */
   async groundAt(lat: number, lon: number, opts: LoadOptions = {}): Promise<number> {
     return this.getGroundElevation(lat, lon, GROUND_ZOOM, GROUND_RADIUS_M, opts);

@@ -98,3 +98,19 @@ describe('identifyTarget', () => {
     expect(e).toMatchObject({ kind: 'capture', message: 'camera not ready' });
   });
 });
+
+describe('provider-aware consent', () => {
+  it('consent is bound to the provider it was given for', async () => {
+    const store = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
+    const { CONSENT_KEY, consentValue, hasConsent } = await import('./ui');
+    expect(hasConsent('claude')).toBe(false);
+    store.set(CONSENT_KEY, consentValue('claude'));
+    expect(hasConsent('claude')).toBe(true);
+    expect(hasConsent('gemini-key')).toBe(false);
+    expect(hasConsent('gemini')).toBe(false);
+    store.set(CONSENT_KEY, '1'); // legacy boolean: re-ask once
+    expect(hasConsent('claude')).toBe(false);
+    delete (globalThis as { localStorage?: unknown }).localStorage;
+  });
+});

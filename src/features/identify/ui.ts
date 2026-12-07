@@ -63,9 +63,12 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
-function hasConsent(): boolean {
+/** Consent is per destination: '1:claude' (your helper), '1:gemini' (helper, Gemini), '1:gemini-key' (Google directly). */
+export const consentValue = (provider?: string): string => `1:${provider ?? 'claude'}`;
+
+export function hasConsent(provider?: string): boolean {
   try {
-    return localStorage.getItem(CONSENT_KEY) === '1';
+    return localStorage.getItem(CONSENT_KEY) === consentValue(provider);
   } catch {
     return false;
   }
@@ -116,7 +119,7 @@ export function createIdentifyButton(container: HTMLElement, deps: IdentifyButto
       cancel.onclick = () => done(false);
       ok.onclick = () => {
         try {
-          localStorage.setItem(CONSENT_KEY, '1');
+          localStorage.setItem(CONSENT_KEY, consentValue(deps.getProvider?.()));
         } catch {
           /* private mode: ask again next time */
         }
@@ -131,7 +134,7 @@ export function createIdentifyButton(container: HTMLElement, deps: IdentifyButto
 
   btn.addEventListener('click', () => {
     if (btn.disabled) return;
-    if (hasConsent()) return deps.onPress();
+    if (hasConsent(deps.getProvider?.())) return deps.onPress();
     void askConsent().then((yes) => yes && deps.onPress());
   });
   container.appendChild(btn);

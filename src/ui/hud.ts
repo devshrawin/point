@@ -2,7 +2,7 @@ import type { OrientationState } from '../sensors/orientation';
 import type { TargetEstimate } from '../geo/raycast';
 import { NEAR_SELF_M, type Poi, type PoiKind } from '../features/ar';
 import { angleDiff, bearingTo, haversine, toDeg, type LatLon } from '../geo/math';
-import { el, formatDistance, signed } from './dom';
+import { el, formatDistance, KM_FROM_M, signed } from './dom';
 import { I_CHEVRON, I_CLOSE_LIGHT, I_FACING, I_RETICLE, K_BUILDING, K_GROUND, K_MANUAL, K_MOUNTAIN, K_PLACE, svg } from './icons';
 
 /** A POI chosen by tapping its AR label. */
@@ -45,7 +45,7 @@ export interface Answer {
 export function friendlyDistance(m: number): string {
   if (!Number.isFinite(m)) return 'distance unknown';
   m = Math.max(0, m);
-  if (m < 995) return `about ${m < 100 ? Math.max(5, Math.round(m / 5) * 5) : Math.round(m / 10) * 10} m away`;
+  if (m < KM_FROM_M) return `about ${m < 100 ? Math.max(5, Math.round(m / 5) * 5) : Math.round(m / 10) * 10} m away`;
   const tenths = Math.round(m / 100);
   return `${tenths < 100 ? (tenths / 10).toFixed(1) : Math.round(m / 1000)} km away`;
 }
@@ -63,7 +63,7 @@ export function roughDistance(m: number): string {
 export function shortDistance(m: number): string {
   if (!Number.isFinite(m)) return '?';
   m = Math.max(0, m);
-  if (m < 995) return `${Math.round(m / 10) * 10} m`;
+  if (m < KM_FROM_M) return `${Math.round(m / 10) * 10} m`;
   const tenths = Math.round(m / 100);
   return tenths < 1000 ? `${(tenths / 10).toFixed(1)} km` : `${Math.round(m / 1000)} km`;
 }

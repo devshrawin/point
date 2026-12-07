@@ -28,20 +28,34 @@ function stopStream(s: MediaProvider | null): void {
   if (s && 'getTracks' in s) (s as MediaStream).getTracks().forEach((t) => t.stop());
 }
 
-const ULTRAWIDE = /ultra|0\.5x/i;
+/** Lenses whose field of view breaks the FOV assumption (ultrawide, telephoto, macro) and multi-lens virtual cameras. */
+const NOT_MAIN = /ultra|0\.5\s*x|wide-angle|tele|zoom|macro|dual|triple|\b[235]x\b/i;
+/** Safari: "Back Camera"; Android Chrome: "camera2 0, facing back" (id 0 is the main lens by convention). */
+const MAIN_LABEL = /^(?:back|rear)(?: main)? camera$|^camera2? 0, facing back$/i;
+
+/** True when the label clearly names the main rear lens. */
+export function isMainRearLabel(label: string): boolean {
+  const l = label.trim();
+  return MAIN_LABEL.test(l) && !NOT_MAIN.test(l);
+}
+
+/** Picks the main rear camera, or null when none is clearly main. Exported for tests. */
+export function pickMainRear(devices: Array<{ kind: string; label: string; deviceId: string }>): string | null {
+  return devices.find((d) => d.kind === 'videoinput' && isMainRearLabel(d.label))?.deviceId ?? null;
+}
 
 /**
- * If the browser handed us an ultrawide lens (its field of view breaks the FOV assumption), switch to
- * another rear camera. Best effort: returns the original stream on any problem.
+ * If the default environment-facing stream is clearly an ultrawide or telephoto lens (its field of view breaks
+ * the FOV assumption), switch to the clearly-main rear camera. Never switches from an unknown/ordinary label, and
+ * never to an ambiguous candidate. Best effort: returns the original stream on any problem.
  */
 async function preferMainLens(stream: MediaStream): Promise<MediaStream> {
   try {
     const track = stream.getVideoTracks()[0];
-    if (!track || !ULTRAWIDE.test(track.label)) return stream;
-    const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput' && /back|rear|environment/i.test(d.label) && !ULTRAWIDE.test(d.label));
-    const pick = devices[0];
-    if (!pick || pick.deviceId === track.getSettings().deviceId) return stream;
-    const alt = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: pick.deviceId } }, audio: false });
+    if (!track || !NOT_MAIN.test(track.label)) return stream;
+    const id = pickMainRear(await navigator.mediaDevices.enumerateDevices());
+    if (!id || id === track.getSettings().deviceId) return stream;
+    const alt = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: id } }, audio: false });
     stopStream(stream);
     return alt;
   } catch {
@@ -76,4 +90,91 @@ export async function startCamera(video: HTMLVideoElement, opts: CameraOptions =
   video.playsInline = true;
   await video.play().catch(() => undefined); // autoplay is already allowed after the Start gesture
   return stream;
+}
+
+export const CAMERA_BACKOFF_BASE_MS = 1000;
+export const CAMERA_BACKOFF_MAX_MS = 30_000;
+/** A stream that lived this long counts as healthy: the failure counter resets. */
+export const CAMERA_STABLE_MS = 10_000;
+export const CAMERA_MAX_FAILURES = 5;
+
+export interface CameraSupervisor {
+  /** Ask for a (re)open: from a track `ended` event or the page coming to the foreground. Safe to call repeatedly. */
+  request(opts?: { force?: boolean }): void;
+  stop(): void;
+}
+
+/**
+ * Single-flight, backed-off camera reopening. `open` resolves true on success. A stream that dies within
+ * CAMERA_STABLE_MS of opening (another app grabbing the camera) counts as a failure, so a tug of war cannot become a
+ * getUserMedia loop. Delays: immediate, 1 s, 2 s, 4 s ... capped at 30 s; after CAMERA_MAX_FAILURES in a row it
+ * gives up (onGiveUp, once) until request({force:true}) (a deliberate foreground) starts over.
+ */
+export function createCameraSupervisor(o: {
+  open: () => Promise<boolean>;
+  onGiveUp: () => void;
+  now?: () => number;
+}): CameraSupervisor {
+  const now = o.now ?? ((): number => Date.now());
+  let failures = 0;
+  let inflight = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let openedAt = -Infinity;
+  let gaveUp = false;
+  let stopped = false;
+
+  const delay = (): number => (failures === 0 ? 0 : Math.min(CAMERA_BACKOFF_MAX_MS, CAMERA_BACKOFF_BASE_MS * 2 ** (failures - 1)));
+
+  const run = async (): Promise<void> => {
+    timer = null;
+    if (stopped) return;
+    inflight = true;
+    let ok = false;
+    try {
+      ok = await o.open();
+    } catch {
+      ok = false;
+    }
+    inflight = false;
+    if (stopped) return;
+    if (ok) {
+      openedAt = now();
+      return;
+    }
+    failures++;
+    schedule();
+  };
+
+  const schedule = (): void => {
+    if (failures >= CAMERA_MAX_FAILURES) {
+      if (!gaveUp) {
+        gaveUp = true;
+        o.onGiveUp();
+      }
+      return;
+    }
+    timer = setTimeout(() => void run(), delay());
+  };
+
+  return {
+    request(opts = {}) {
+      if (stopped) return;
+      if (opts.force) {
+        failures = 0;
+        gaveUp = false;
+        openedAt = -Infinity;
+      }
+      if (inflight || timer !== null || gaveUp) return;
+      // A stream that ended soon after we opened it is a failure of the open, however it ended.
+      if (now() - openedAt >= CAMERA_STABLE_MS) failures = 0;
+      else if (openedAt > -Infinity) failures++;
+      openedAt = -Infinity;
+      schedule();
+    },
+    stop() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    },
+  };
 }

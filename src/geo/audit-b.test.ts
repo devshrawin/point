@@ -115,7 +115,7 @@ describe('buildings', () => {
   });
   it('re-fetches a cell after its buildings were evicted instead of serving holes', async () => {
     const mk = (id: number, lat: number, lon: number) => ({ type: 'way', id, tags: { building: 'yes' }, geometry: [{ lat, lon }, { lat: lat + 1e-4, lon }, { lat: lat + 1e-4, lon: lon + 1e-4 }] });
-    const calls = vi.fn(async () => ({ elements: Array.from({ length: 15_050 }, (_, i) => mk(i + 1, 46.505 + (i % 100) * 1e-5, 8.005 + Math.floor(i / 100) * 1e-5)) }));
+    const calls = vi.fn(async () => ({ elements: Array.from({ length: 15_050 }, (_, i) => mk(i + 1, 46.5005 + (i % 100) * 1e-5, 8.0005 + Math.floor(i / 100) * 1e-5)) }));
     const store = new BuildingStore(calls);
     await store.load(origin, 0, 300);
     const n = calls.mock.calls.length;

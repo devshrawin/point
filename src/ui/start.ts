@@ -47,11 +47,11 @@ export function buildStartScreen(onStart: () => void): HTMLElement {
         feature(ICON(I_PLANE), 'Look up too', 'Peaks, planes, the sun and the moon.'),
       ),
       el('button', { class: 'btn primary big', 'data-testid': 'start-button', onclick: onStart, ...(insecure ? { disabled: '', 'aria-disabled': 'true' } : {}) }, 'Start'),
-      el('p', { class: 'fine notes' }, 'Point will ask to use your camera, motion and location. Works best outdoors.'),
+      el('p', { class: 'fine notes' }, 'Point will ask for camera, motion and location access.'),
       // Truthful against the code: POIs/buildings are fetched from Overpass with the position in the query,
       // Identify (optional, off until enabled) sends one JPEG and a coarse position only when tapped, and
       // nothing is uploaded to a Point server (pins and settings live in localStorage only).
-      el('p', { class: 'fine notes', 'data-testid': 'privacy-line' }, 'Camera and motion stay on your phone. Your location is sent to public map servers to find nearby places; Point keeps no location history. The optional Identify feature sends one photo only when you tap it.'),
+      el('p', { class: 'fine notes', 'data-testid': 'privacy-line' }, 'Camera and motion stay on your phone. Location goes to public map servers to find nearby places and is not kept. Optional Identify sends one photo when you tap it.'),
     ),
   );
 }

@@ -79,6 +79,8 @@ function terrariumTile(z, x, scenario) {
 }
 
 let identifyMode = 'ok';
+let airHandler = null; // (route, cors) => Promise, overrides the helper (proxy.test) aircraft reply when set
+const airCalls = [];
 const identifyPosts = [];
 const geminiCalls = [];
 const E2E_FAKE_KEY = 'AIzaFAKE-e2e-not-a-real-key-0000';
@@ -118,10 +120,15 @@ async function routeSynthetic(context, scenario, log) {
       if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: h });
       identifyPosts.push(route.request().postData() ?? '');
       if (identifyMode === 'delay') await new Promise((r) => setTimeout(r, 4000));
+      if (identifyMode === 'http500') return route.fulfill({ status: 500, headers: h, contentType: 'application/json', body: '{"error":"boom"}' });
       if (identifyMode === 'rate-limit') {
         return route.fulfill({ status: 429, headers: { ...h, 'retry-after': '7' }, contentType: 'application/json', body: JSON.stringify({ error: 'rate limited' }) });
       }
       return route.fulfill({ contentType: 'application/json', headers: h, body: JSON.stringify(IDENTIFY_MOCK) });
+    }
+    if (url.includes('proxy.test') && airHandler) {
+      airCalls.push(Date.now());
+      return airHandler(route, cors);
     }
     if (url.includes('proxy.test')) {
       // adsb.fi-style key from the CORS proxy
@@ -1039,6 +1046,174 @@ try {
       await nogl.close();
     }
     console.log('ok  no-WebGL scenario');
+  }
+
+  // Scenario 9 (audit round 2): aircraft geometry/labels/backoff/visibility/off, identify robustness + privacy.
+  {
+    const geoid = await server.ssrLoadModule('/src/sensors/geoid.ts');
+    const N = geoid.geoidUndulation(ORIGIN.latitude, ORIGIN.longitude);
+    const FT = 0.3048;
+    const mkPlane = (hex, flight, bearing, distM, mslM, extra = {}) => {
+      const pt = offsetPoint(bearing, distM);
+      return { hex, flight, lat: pt.lat, lon: pt.lon, alt_baro: Math.round(mslM / FT), alt_geom: Math.round((mslM + N) / FT), seen_pos: 0, ...extra };
+    };
+    const A = mkPlane('a00001', 'NEAR1', 20, 5000, 1000, { gs: 250, track: 90, t: 'A320', r: 'HB-AAA' });
+    const B = mkPlane('a00002', 'FAR1', 20, 30000, 10000);
+    const G = { ...mkPlane('a00003', 'GRND1', 20, 2000, 0), alt_baro: 'ground', alt_geom: undefined };
+    let planes = [A, B, G];
+    let helperStatus = 200;
+    airHandler = (route, cors) =>
+      helperStatus === 200
+        ? route.fulfill({ contentType: 'application/json', headers: cors, body: JSON.stringify({ now: Date.now(), ac: planes }) })
+        : route.fulfill({ status: helperStatus, headers: { ...cors, 'retry-after': '1' }, contentType: 'application/json', body: '{"error":"busy"}' });
+    const EYE = 40;
+    const { context, page, errors } = await openApp(browser, base, 'flat', { settings: { aircraftProxy: 'https://proxy.test', showAircraft: true, eyeHeightMode: 'manual', eyeHeight: EYE } });
+    // Expected elevation (curvature+refraction as in src/geo/math): atan((alt - eye - d^2/2R*(1-k))/d).
+    const expEl = (d, alt) => (Math.atan2(alt - EYE - ((d * d) / (2 * 6371008.8)) * (1 - 0.13), d) * 180) / Math.PI;
+    const labelBottom = async (name) => {
+      const loc = page.locator('.pt-air-label', { hasText: name });
+      await loc.waitFor({ state: 'visible', timeout: 15000 });
+      const b = await loc.boundingBox();
+      return { x: b.x + b.width / 2, y: b.y + b.height };
+    };
+    const pane = await page.locator('.pane-camera').boundingBox();
+    const cy = pane.y + pane.height / 2;
+    // Measure the px/deg slope from two pitches, then read each aircraft's elevation off the screen.
+    await setRange(page, 'debug-heading', 20);
+    for (const [name, d, alt] of [['NEAR1', 5000, 1000], ['FAR1', 30000, 10000]]) {
+      const want = expEl(d, alt);
+      const p1 = Math.round(want * 2) / 2;
+      await setRange(page, 'debug-pitch', p1);
+      await page.waitForTimeout(400);
+      const y1 = (await labelBottom(name)).y;
+      await setRange(page, 'debug-pitch', p1 + 2);
+      await page.waitForTimeout(400);
+      const y2 = (await labelBottom(name)).y;
+      const slope = (y1 - y2) / 2; // px per degree
+      assert.ok(slope > 8 && slope < 30, `px/deg sane: ${slope}`);
+      const measured = p1 + (cy - y1) / slope;
+      assert.ok(Math.abs(measured - want) < 0.25, `${name} elevation on screen ${measured.toFixed(2)} vs hand ${want.toFixed(2)} (geoid N=${N.toFixed(1)} m would be ${(N / d * 57.3).toFixed(2)} deg off)`);
+    }
+    // Labels: callsign, "3,300 ft / 1000 m · 5.0 km"; ground traffic never drawn; card has speed/type.
+    await setRange(page, 'debug-pitch', Math.round(expEl(5000, 1000) * 2) / 2);
+    await page.waitForTimeout(400);
+    const near = page.locator('.pt-air-label', { hasText: 'NEAR1' });
+    assert.match(await near.innerText(), /NEAR1[\s\S]*3,300 ft \/ 1000 m · 5\.0 km/, 'aircraft label format');
+    assert.equal(await page.locator('.pt-air-label', { hasText: 'GRND1' }).count(), 0, 'ground traffic not drawn');
+    await near.click();
+    const card = page.locator('.pt-air-card');
+    assert.match(await card.innerText(), /486 kt \/ 900 km\/h/, 'speed on card');
+    assert.match(await card.innerText(), /A320/);
+    await page.locator('.pt-air-close').click();
+    // Many aircraft: capped label count.
+    planes = Array.from({ length: 60 }, (_, i) => mkPlane(`b${String(i).padStart(5, '0')}`, `C${i}`, 10 + (i % 20), 3000 + i * 500, 1500 + i * 100));
+    helperStatus = 200;
+    await page.waitForFunction(() => document.querySelectorAll('.pt-air-label').length > 5, null, { timeout: 25000 });
+    assert.ok((await page.locator('.pt-air-label:visible').count()) <= 25, 'at most 25 aircraft labels');
+    planes = [A, B, G];
+    // 429 -> backoff (>= ~10 s between helper calls) and recovery once the helper answers 200 again.
+    helperStatus = 429;
+    const n0 = airCalls.length;
+    await page.waitForFunction((n) => true, n0);
+    while (airCalls.length < n0 + 1) await page.waitForTimeout(200);
+    await page.locator('.toast', { hasText: 'busy' }).first().waitFor({ timeout: 15000 });
+    const t429 = airCalls.at(-1);
+    helperStatus = 200;
+    while (airCalls.length < n0 + 2) await page.waitForTimeout(500);
+    assert.ok(airCalls.at(-1) - t429 >= 9000, `backoff after 429 >= 9 s (was ${airCalls.at(-1) - t429} ms)`);
+    await page.locator('.pt-air-label', { hasText: 'NEAR1' }).waitFor({ state: 'visible', timeout: 15000 });
+    // Tab hidden -> polling paused; visible -> resumes.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForTimeout(1500);
+    const nh = airCalls.length;
+    await page.waitForTimeout(13000);
+    assert.equal(airCalls.length, nh, 'no polling while hidden');
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForFunction((n) => true, nh);
+    for (let i = 0; i < 40 && airCalls.length === nh; i++) await page.waitForTimeout(250);
+    assert.ok(airCalls.length > nh, 'polling resumes when visible');
+    // Aircraft off -> no more network.
+    await page.locator('[data-testid="more-button"]').click();
+    await page.locator('[data-testid="settings-button"]').click();
+    await page.locator('[data-testid="set-aircraft"]').uncheck();
+    await page.getByRole('button', { name: 'Done' }).last().click();
+    await page.waitForTimeout(1500);
+    const noff = airCalls.length;
+    await page.waitForTimeout(13000);
+    assert.equal(airCalls.length, noff, 'no network after turning aircraft off');
+    assert.deepEqual(errors.filter((e) => !/Failed to load resource/i.test(e)), [], 'no page errors (aircraft)');
+    await context.close();
+    airHandler = null;
+    console.log('ok  aircraft audit scenario (geoid-corrected elevation, labels, backoff, visibility, off)');
+  }
+
+  // Scenario 10 (audit round 2): identify robustness, privacy payload, provider-aware consent.
+  {
+    const { context, page, errors } = await openApp(browser, base, 'flat', { settings: { aircraftProxy: 'https://proxy.test', aiIdentify: true } });
+    await setRange(page, 'debug-heading', 0);
+    await setRange(page, 'debug-pitch', 15);
+    await page.locator('.pt-ar-pill', { hasText: 'Testhorn' }).waitFor({ state: 'visible', timeout: 15000 });
+    const btn = page.locator('[data-testid="identify-button"]');
+    const card = page.locator('[data-testid="identify-card"]');
+    identifyPosts.length = 0;
+    await btn.click();
+    await page.locator('.pt-id-consent .pt-id-primary').click();
+    await card.locator('.pt-id-title', { hasText: 'Testhorn' }).waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('point.identify.consent')), '1:claude', 'consent stored per provider');
+    const sent = JSON.parse(identifyPosts[0]).context;
+    assert.ok(!('distanceM' in (sent.target ?? {})), 'no exact target distance sent');
+    assert.ok(sent.pois.every((p) => p.distanceM % 50 === 0 && p.bearingDeg % 5 === 0), 'POI distance/bearing bucketed');
+    assert.equal(sent.user.lat, Math.round(sent.user.lat * 1000) / 1000, 'user coarse');
+    await card.getByRole('button', { name: 'Close' }).click();
+    // Repeated taps while loading: one request only.
+    identifyMode = 'delay';
+    identifyPosts.length = 0;
+    await btn.click();
+    await btn.click({ force: true }).catch(() => undefined);
+    await btn.click({ force: true }).catch(() => undefined);
+    await card.locator('[data-testid="identify-cancel"]').waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(identifyPosts.length, 1, 'repeated taps send one request');
+    await card.locator('[data-testid="identify-cancel"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="identify-button"]').getAttribute('aria-busy') === 'false');
+    // Server error banner.
+    identifyMode = 'http500';
+    await btn.click();
+    await card.locator('.pt-id-error').waitFor();
+    assert.ok((await card.locator('.pt-id-error').innerText()).length > 3, '500 shows an error banner');
+    await card.getByRole('button', { name: 'Close' }).click();
+    // Offline banner, then recovery.
+    identifyMode = 'ok';
+    await context.setOffline(true);
+    await btn.click();
+    await card.locator('.pt-id-error').waitFor();
+    assert.match(await card.locator('.pt-id-error').innerText(), /Could not reach|connection|offline|network/i, 'offline banner');
+    await context.setOffline(false);
+    await card.getByRole('button', { name: 'Close' }).click();
+    await btn.click();
+    await card.locator('.pt-id-title', { hasText: 'Testhorn' }).waitFor();
+    await card.getByRole('button', { name: 'Close' }).click();
+    // Consent was for the helper: switching to Google asks again.
+    await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem('point.settings.v1'));
+      s.identifyProvider = 'gemini-key';
+      localStorage.setItem('point.settings.v1', JSON.stringify(s));
+    });
+    await page.reload();
+    await page.locator('[data-testid="start-button"]').click();
+    await page.locator('[data-testid="hud"]').waitFor();
+    await page.locator('[data-testid="identify-button"]').click();
+    await page.locator('.pt-id-consent', { hasText: 'Google' }).waitFor({ timeout: 5000 });
+    await page.locator('.pt-id-consent .pt-id-secondary').click();
+    assert.deepEqual(errors.filter((e) => !/Failed to load resource/i.test(e)), [], 'no page errors (identify)');
+    await context.close();
+    console.log('ok  identify robustness + privacy + provider consent scenario');
   }
 
   console.log('e2e passed; screenshot:', SHOT);

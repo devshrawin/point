@@ -69,7 +69,11 @@ function parseRetryAfter(h: string | null): number | undefined {
   return Number.isFinite(t) ? Math.max(0, t - Date.now()) : undefined;
 }
 
-/** Public Overpass instances, tried in order; the one that last answered is tried first. */
+/**
+ * Public Overpass instances, tried in order; the one that last answered is tried first. Privacy: each receives the
+ * lat/lon cell (bbox) of the queries sent to it, so the README must disclose all of them. Plain POSTs: the service
+ * worker does not intercept them, nothing to allowlist there.
+ */
 export const OVERPASS_MIRRORS = [OVERPASS_URL, 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
 const MIRROR_TIMEOUT_MS = 15_000;
 let preferredMirror = 0;

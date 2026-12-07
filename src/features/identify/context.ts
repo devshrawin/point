@@ -23,11 +23,14 @@ export interface IdentifyTargetInfo {
   method?: string;
 }
 
+/** What is actually sent: no exact target distance (it would allow back-projecting the user position). */
+export type SentTargetInfo = Omit<IdentifyTargetInfo, 'distanceM'>;
+
 export interface IdentifyContext {
   user: { lat: number; lon: number };
   heading?: number;
   pitch?: number;
-  target?: IdentifyTargetInfo;
+  target?: SentTargetInfo;
   pois: ContextPoi[];
   localTime: string;
 }
@@ -72,6 +75,9 @@ export function bearingDeg(lat1: number, lon1: number, lat2: number, lon2: numbe
   return norm360((Math.atan2(y, x) * 180) / Math.PI);
 }
 
+/** Coarse distance: nearest 50 m below 1 km, else nearest 100 m. */
+export const bucketDistance = (d: number): number => (d < 1000 ? Math.round(d / 50) * 50 : Math.round(d / 100) * 100);
+
 /** Named POIs within +-windowDeg of heading, nearest first, de-duplicated by name. */
 export function selectPois(
   user: { lat: number; lon: number },
@@ -88,7 +94,7 @@ export function selectPois(
     if (angleDiff(b, heading) > windowDeg) continue;
     const d = distanceM(user.lat, user.lon, p.lat, p.lon);
     if (d > maxDistanceM) continue;
-    const poi: ContextPoi = { name, distanceM: Math.round(d), bearingDeg: Math.round(b) % 360 };
+    const poi: ContextPoi = { name, distanceM: bucketDistance(d), bearingDeg: Math.round(b / 5) * 5 % 360 };
     if (p.kind) poi.kind = p.kind;
     out.push(poi);
   }
@@ -112,26 +118,26 @@ export function formatLocalTime(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} (${day})`;
 }
 
-/** ~110 m grid: enough to know the area, not the front door. POI distances/bearings are computed from the exact fix on-device. */
+/** ~110 m grid: enough to know the area, not the front door. Everything else sent (POI distance/bearing, target) derives from this rounded position or is itself coarse. */
 const coarse = (v: number): number => Math.round(v * 1000) / 1000;
 
 export function buildContext(input: BuildContextInput): IdentifyContext {
+  const user = { lat: coarse(input.user.lat), lon: coarse(input.user.lon) };
   const ctx: IdentifyContext = {
-    user: { lat: coarse(input.user.lat), lon: coarse(input.user.lon) },
+    user,
     pois: [],
     localTime: formatLocalTime(input.now ?? new Date()),
   };
   if (input.heading != null && Number.isFinite(input.heading)) {
     ctx.heading = Math.round(norm360(input.heading) * 10) / 10;
-    ctx.pois = selectPois(input.user, ctx.heading, input.pois ?? [], input);
+    ctx.pois = selectPois(user, ctx.heading, input.pois ?? [], input);
   }
   if (input.pitch != null && Number.isFinite(input.pitch)) {
     ctx.pitch = Math.round(Math.max(-90, Math.min(90, input.pitch)) * 10) / 10;
   }
   if (input.target) {
     const t = input.target;
-    const target: IdentifyTargetInfo = { lat: Math.round(t.lat * 10000) / 10000, lon: Math.round(t.lon * 10000) / 10000 };
-    if (t.distanceM != null && Number.isFinite(t.distanceM)) target.distanceM = Math.round(t.distanceM);
+    const target: SentTargetInfo = { lat: coarse(t.lat), lon: coarse(t.lon) };
     if (t.elevationM != null && Number.isFinite(t.elevationM)) target.elevationM = Math.round(t.elevationM);
     if (t.method) target.method = t.method;
     ctx.target = target;

@@ -14,7 +14,10 @@ export interface FloorSpot {
 
 const KEY = 'point.floors.v1';
 /** A remembered floor applies within this distance of where it was set (rounding is ~±8 m). In a dense city the next
- *  building is often 50 m away, so this must stay well below that plus typical GPS error. */
+ *  building is often 50 m away, so this must stay well below that plus typical GPS error.
+ *  Related thresholds (app.ts FLOOR_SPOT_LEAVE_M): a spot is adopted within 60 m, an active manual floor is dropped only
+ *  beyond 80 m + GPS accuracy (hysteresis, so jitter at the edge does not flip it), and a new spot within 15 m of an
+ *  existing one replaces it instead of duplicating. */
 export const SPOT_RADIUS_M = 60;
 const MAX_SPOTS = 40;
 /** ~11 m grid: 4 decimals of latitude. */
