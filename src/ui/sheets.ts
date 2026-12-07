@@ -3,6 +3,7 @@ import { createHorizonStrip, skylinePeaks, sunriseText, terrainSunrise, type Hor
 import type { Poi } from '../features/ar';
 import { compassPoint, formatDistance, el } from './dom';
 import { disclosure } from './disclosure';
+import { normalizeHelperUrl } from '../features/aircraft';
 import { createIdentifyProviderSection, identifyHint } from '../features/identify/settingsUi';
 import { heightRow } from './heightRow';
 import type { HeightEstimate } from '../sensors/height';
@@ -139,11 +140,37 @@ export class SettingsSheet extends Sheet {
     this.root.addEventListener('change', aiHint);
 
     const proxyInput = el('input', { type: 'url', class: 'pt-input', placeholder: 'https://…workers.dev (optional)', value: s.aircraftProxy, 'data-testid': 'set-air-proxy', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
-    proxyInput.addEventListener('change', () => set('aircraftProxy', proxyInput.value.trim()));
+    const proxyErr = footnote('', { 'data-testid': 'set-air-proxy-error', role: 'alert' });
+    proxyErr.hidden = true;
+    /** Normalise (adds https://, drops trailing slash / query) and save; junk shows an inline error and is not saved. */
+    const commitProxy = (): void => {
+      const norm = normalizeHelperUrl(proxyInput.value);
+      let ok = true;
+      if (norm) {
+        try {
+          const u = new URL(norm);
+          ok = (u.protocol === 'https:' || u.protocol === 'http:') && /^[^.\s]+(\.[^.\s]+)+$|^localhost$|^\d+\.\d+\.\d+\.\d+$/i.test(u.hostname);
+        } catch {
+          ok = false;
+        }
+      }
+      proxyErr.hidden = ok;
+      proxyInput.setAttribute('aria-invalid', String(!ok));
+      if (!ok) {
+        proxyErr.textContent = 'That does not look like a web address. Paste the https://… link from your helper.';
+        return;
+      }
+      if (proxyInput.value !== norm) proxyInput.value = norm;
+      if (norm !== s.aircraftProxy) set('aircraftProxy', norm);
+    };
+    proxyInput.addEventListener('change', commitProxy);
+    // Leaving the sheet by swipe / tap outside may not fire "change": save when the field loses focus too.
+    proxyInput.addEventListener('blur', commitProxy);
 
     const advanced = el('div', { class: 'pt-disc-body', 'data-testid': 'advanced-settings' },
       glabel('Helper'),
       group(el('label', { class: 'pt-row pt-col pt-ni' }, el('span', { class: 'pt-t' }, 'Helper address (aircraft & AI)'), proxyInput)),
+      proxyErr,
       footnote('Aircraft and "What\'s that?" need your own helper (a small proxy): see proxy/README.md.'),
       glabel('"What\'s that?" AI'),
       createIdentifyProviderSection(s, set),
@@ -254,7 +281,20 @@ export class LocksSheet extends Sheet {
             group(
               el('button', { type: 'button', class: 'pt-row pt-ni pt-actrow', 'data-testid': 'export-geojson', onclick: () => a.onExport('geojson') }, 'Export as GeoJSON'),
               el('button', { type: 'button', class: 'pt-row pt-ni pt-actrow', 'data-testid': 'export-kml', onclick: () => a.onExport('kml') }, 'Export as KML (Google Earth)'),
-              el('button', { type: 'button', class: 'pt-row pt-ni pt-actrow pt-danger', 'data-testid': 'pins-clear', onclick: a.onClear }, 'Delete all pins'),
+              (() => {
+                // Two taps: the first arms the button, the second (within 4 s) deletes everything.
+                let armed: ReturnType<typeof setTimeout> | undefined;
+                const b = el('button', { type: 'button', class: 'pt-row pt-ni pt-actrow pt-danger', 'data-testid': 'pins-clear', onclick: () => {
+                  if (armed === undefined) {
+                    b.textContent = `Tap again to delete all ${locks.length} pins`;
+                    armed = setTimeout(() => { armed = undefined; b.textContent = 'Delete all pins'; }, 4000);
+                    return;
+                  }
+                  clearTimeout(armed);
+                  a.onClear();
+                } }, 'Delete all pins');
+                return b;
+              })(),
             ),
           ]
         : []),

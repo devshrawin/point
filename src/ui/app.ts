@@ -8,6 +8,7 @@ import {
   createAircraftController,
   createAircraftLayer,
   DEFAULT_PROVIDERS,
+  HttpError,
   proxyProvider,
   type AircraftController,
   type AircraftMapLayer,
@@ -95,6 +96,12 @@ const ZERO_POSE: Pose & { lat: number; lon: number; eyeElev: number } = { lat: 0
 
 export function mountApp(root: HTMLElement): void {
   const settings: Settings = loadSettings();
+  // Out-of-range stored numbers (hand-edited / corrupt storage) must not break the maths.
+  const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+  settings.fov = clampNum(settings.fov, 20, 120);
+  settings.eyeHeight = clampNum(settings.eyeHeight, 0, 500);
+  settings.headingOffset = clampNum(settings.headingOffset, -180, 180);
+  settings.pitchOffset = clampNum(settings.pitchOffset, -45, 45);
   let locks: LockedPin[] = loadLocks();
   const orientation = new OrientationSensor();
   const geo = new GeoSensor();
@@ -132,6 +139,7 @@ export function mountApp(root: HTMLElement): void {
   let camW = 0;
   let camH = 0;
   let groundElev: number | null = null;
+  let lastGoodEst: { est: ReturnType<HeightTracker['estimate']>; at: LatLon } | null = null;
   let groundAt: LatLon | null = null;
   let groundBusy = false;
   let sharedFly: LatLon | null = null;
@@ -254,7 +262,7 @@ export function mountApp(root: HTMLElement): void {
     },
     onClose: () => identifyCtl?.abort(),
   });
-  const identifyBtn = createIdentifyButton(idWrap, { onPress: () => void runIdentify() });
+  const identifyBtn = createIdentifyButton(idWrap, { onPress: () => void runIdentify(), getProvider: () => settings.identifyProvider });
   identifyBtn.el.dataset.testid = 'identify-button';
   identifyBtn.el.classList.add('ask-btn');
   identifyBtn.el.replaceChildren(svg(I_SPARKLE));
@@ -357,6 +365,18 @@ export function mountApp(root: HTMLElement): void {
   );
   const locksSheet = new LocksSheet(() => locks, {
     onDelete(id) {
+      const gone = locks.find((l) => l.id === id);
+      if (gone) {
+        toast('Pin deleted', 'info', 5000, {
+          label: 'Undo',
+          onClick: () => {
+            if (locks.some((l) => l.id === gone.id)) return;
+            locks = [...locks, gone].sort((x, y) => x.ts - y.ts);
+            persistLocks();
+            if (locksSheet.isOpen()) locksSheet.render();
+          },
+        });
+      }
       locks = locks.filter((l) => l.id !== id);
       if (navPin?.id === id) stopNav();
       persistLocks();
@@ -658,8 +678,13 @@ export function mountApp(root: HTMLElement): void {
           getObserver: () => (pos ? { lat: pos.lat, lon: pos.lon, eyeElev: eyeElev() } : null),
           providers: airProxy ? [proxyProvider(airProxy), ...DEFAULT_PROVIDERS] : DEFAULT_PROVIDERS,
         });
+        let airFirst = true;
         airCtl.onUpdate((u) => {
           airErrorShown = false;
+          if (airFirst) {
+            airFirst = false;
+            if (u.aircraft.length === 0) toast('No aircraft within 40 km right now', 'info', 4000);
+          }
           airLayer.setData(u.aircraft);
           airMap?.update(u.aircraft);
           dirty = true;
@@ -667,7 +692,9 @@ export function mountApp(root: HTMLElement): void {
         airCtl.onError((e) => {
           if (airErrorShown) return;
           airErrorShown = true;
-          if (e instanceof TypeError || (e instanceof Error && /fetch|network|cors/i.test(e.message))) {
+          if (e instanceof HttpError) {
+            toast(e.status === 429 ? 'Planes helper is busy, retrying' : e.status === 401 || e.status === 403 ? 'Helper rejected the request. Check the address in Settings.' : e.status >= 500 ? 'Helper error. Try again later.' : `Aircraft data unavailable: ${e.message}`, 'warn', 8000);
+          } else if (e instanceof TypeError || (e instanceof Error && /fetch|network|cors/i.test(e.message))) {
             toast(airProxy ? "Couldn't reach your planes helper. Check the Helper address in Settings." : 'Planes need a free helper link. See Settings → Advanced → Helper address.', 'warn', 8000);
           } else toast(`Aircraft data unavailable: ${e instanceof Error ? e.message : String(e)}`, 'warn');
         });
@@ -1015,7 +1042,6 @@ export function mountApp(root: HTMLElement): void {
    * heightTracker.estimate, but when its samples have expired (iOS stops emitting fixes while you stand still)
    * keep the last good GPS-derived estimate until the position moves more than 50 m.
    */
-  let lastGoodEst: { est: ReturnType<HeightTracker['estimate']>; at: LatLon } | null = null;
   function stickyEstimate(): ReturnType<HeightTracker['estimate']> {
     const est = heightTracker.estimate(groundElev);
     if (est.source === 'gps' && est.confidence !== 'none') {

@@ -935,7 +935,7 @@ try {
     // AI identify: consent dialog (Escape = cancel, focus back to the button) and non-modal result card.
     const idBtn = page.locator('[data-testid="identify-button"]');
     await idBtn.click();
-    const consent = page.getByRole('dialog', { name: 'Send data to AI proxy?' });
+    const consent = page.getByRole('dialog', { name: 'Send data to your helper?' });
     await consent.waitFor({ state: 'visible' });
     await clean('consent');
     await page.keyboard.press('Escape');
@@ -975,6 +975,43 @@ try {
     assert.deepEqual(real, [], `no page errors: ${real}`);
     await context.close();
     console.log('ok  a11y smoke scenario');
+  }
+
+  // Scenario 7b (area C audit): helper address validation, pin delete safety, corrupt storage, banners.
+  {
+    const { context, page, errors } = await openApp(browser, base, 'flat', { settings: { fov: 0, eyeHeight: -3, showPois: 'yes' } });
+    await page.locator('[data-testid="more-button"]').click();
+    await page.locator('[data-testid="settings-button"]').click();
+    await page.locator('[data-testid="advanced-toggle"]').click();
+    const inp = page.locator('[data-testid="set-air-proxy"]');
+    await inp.fill('not a url at all ::');
+    await inp.blur();
+    assert.equal(await page.locator('[data-testid="set-air-proxy-error"]').isVisible(), true, 'junk helper address shows an error');
+    await inp.fill('http://example.workers.dev/');
+    await inp.blur();
+    assert.equal(await inp.inputValue(), 'https://example.workers.dev', 'http:// upgraded, trailing slash dropped');
+    assert.equal(await page.locator('[data-testid="set-air-proxy-error"]').isVisible(), false);
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('point.settings.v1')).aircraftProxy), 'https://example.workers.dev', 'normalised helper address persisted');
+    await page.keyboard.press('Escape');
+    // Pins: Delete all needs two taps; single delete offers Undo.
+    await page.waitForTimeout(800); // let the debounced settings apply (it re-runs the estimate)
+    await setRange(page, 'debug-pitch', -3);
+    await page.waitForFunction(() => /about \d+ m away/.test(document.querySelector('[data-testid="hud-distance"]').textContent));
+    await page.waitForTimeout(600);
+    await page.locator('[data-testid="shutter"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '1');
+    await page.locator('[data-testid="locks-button"]').click();
+    await page.locator('[data-testid="pin-delete"]').click();
+    await page.locator('.toast-action', { hasText: 'Undo' }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '1');
+    await page.locator('[data-testid="pins-clear"]').click();
+    assert.equal(await page.locator('[data-testid="lock-item"]').count(), 1, 'first tap on Delete all does not delete');
+    await page.locator('[data-testid="pins-clear"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="locks-count"]').textContent === '0');
+    assert.deepEqual(errors.filter((e) => !/Failed to load resource/i.test(e)), [], 'no errors with out-of-range stored settings');
+    await context.close();
+    console.log('ok  helper validation + pin safety scenario');
   }
 
   // Scenario 8: no WebGL -> map unavailable, camera-only, HUD still works.

@@ -6,6 +6,10 @@ import { IdentifyError, type IdentifyResult } from './identify';
 
 export const CONSENT_KEY = 'point.identify.consent';
 export const CONSENT_TEXT = 'Sends this camera frame and your location to your configured AI proxy.';
+/** Consent wording that names where the data really goes. */
+export function consentText(provider?: string): string {
+  return provider === 'gemini-key' ? 'Sends this camera frame and your location directly to Google (Gemini), using your own API key.' : CONSENT_TEXT.replace('your configured AI proxy', 'your configured helper');
+}
 
 const STYLE_ID = 'pt-id-style';
 const CSS = `
@@ -70,6 +74,8 @@ function hasConsent(): boolean {
 export interface IdentifyButtonDeps {
   /** Called on each accepted press (after the one-time privacy confirmation). */
   onPress: () => void;
+  /** Current identify provider, so the consent dialog says where the data goes. */
+  getProvider?: () => string;
 }
 
 export interface IdentifyButton {
@@ -93,9 +99,9 @@ export function createIdentifyButton(container: HTMLElement, deps: IdentifyButto
       overlay.setAttribute('aria-labelledby', 'pt-id-consent-title');
       overlay.setAttribute('aria-describedby', 'pt-id-consent-text');
       const box = el('div');
-      const heading = el('h2', undefined, 'Send data to AI proxy?');
+      const heading = el('h2', undefined, deps.getProvider?.() === 'gemini-key' ? 'Send data to Google?' : 'Send data to your helper?');
       heading.id = 'pt-id-consent-title';
-      const para = el('p', undefined, CONSENT_TEXT);
+      const para = el('p', undefined, consentText(deps.getProvider?.()));
       para.id = 'pt-id-consent-text';
       let dlg: DialogHandle | null = null;
       const row = el('div', 'pt-id-actions');
