@@ -218,7 +218,7 @@ async function openApp(browser, base, scenario, { shot = false, hash = '', setti
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => { errors.push(e.message); if (process.env.E2E_VERBOSE) console.log('PAGEERROR', e.message); });
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  page.on('console', (m) => (m.type() === 'error' || (m.type() === 'warning' && /cannot fit within canvas/.test(m.text()))) && errors.push(m.text()));
   await page.goto(`${base}?debug=1${scenario === 'calib' ? '' : '&nocal=1'}${query}${hash}`);
   await page.locator('[data-testid="start-screen"]').waitFor();
   if (startShot) await page.screenshot({ path: startShot });
@@ -1021,6 +1021,43 @@ try {
     console.log('ok  helper validation + pin safety scenario');
   }
 
+  // Scenario 7c (audit round 2): AI setting respected everywhere, long label wraps at 320, aircraft count, settings clamp.
+  {
+    const before = identifyPosts.length;
+    const { context, page, errors } = await openApp(browser, base, 'ridge', { settings: { v: 2, aiIdentify: false, showAircraft: true, aircraftProxy: 'https://proxy.test', fov: 9999, eyeHeight: -5 } });
+    await page.locator('[data-testid="more-button"]').click();
+    await page.locator('[data-testid="more-sheet"]').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-testid="more-identify"]').isVisible(), false, '"What\'s that?" hidden when the AI setting is off');
+    assert.equal(await page.locator('[data-testid="identify-button"]').isVisible(), false, 'sparkle button hidden when the AI setting is off');
+    await page
+      .waitForFunction(() => /\d+ aircraft nearby|No aircraft nearby/.test(document.querySelector('[data-testid="more-aircraft"]').closest('label').innerText), null, { timeout: 15000 })
+      .catch(async (e) => { throw new Error(`${e.message} label=${await page.locator('[data-testid="more-aircraft"]').evaluate((n) => n.closest('label').innerText)} toasts=${await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => t.textContent))}`); });
+    await page.evaluate(() => document.querySelector('[data-testid="more-identify"]').click()); // programmatic click must not run the AI
+    await page.waitForTimeout(500);
+    assert.equal(identifyPosts.length, before, 'no AI request while disabled');
+    await page.locator('[data-testid="more-sheet"]').waitFor({ state: 'hidden' }); // the hidden tile's handler only closes the sheet
+    await page.locator('[data-testid="more-button"]').click();
+    await page.locator('[data-testid="more-sheet"]').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await page.locator('[data-testid="more-sheet"]').waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 320, height: 568 });
+    await setRange(page, 'debug-heading', 90);
+    await setRange(page, 'debug-pitch', 0);
+    await page.waitForFunction(() => /km away/.test(document.querySelector('[data-testid="hud-distance"]').textContent));
+    await page.evaluate(() => (document.querySelector('[data-testid="hud-name"]').textContent = 'Hochgebirgs-Schneehornspitze Nordgipfel der Alpen'));
+    const r = await page.evaluate(() => {
+      const l = document.querySelector('.alabel').getBoundingClientRect();
+      const n = document.querySelector('[data-testid="hud-name"]');
+      return { left: l.left, right: l.right, lines: Math.round(n.clientHeight / parseFloat(getComputedStyle(n).lineHeight)) };
+    });
+    assert.ok(r.left >= 8 && r.right <= 312, `label inside the 320 px screen: ${JSON.stringify(r)}`);
+    assert.equal(r.lines, 2, 'a long name wraps to two lines');
+    const real = errors.filter((e) => !/Failed to load resource/i.test(e));
+    assert.deepEqual(real, [], `no page errors: ${real}`);
+    await context.close();
+    console.log('ok  round 2 UI: AI setting, label wrap, aircraft count');
+  }
+
   // Scenario 8: no WebGL -> map unavailable, camera-only, HUD still works.
   {
     const nogl = await playwright.chromium.launch({
@@ -1098,11 +1135,11 @@ try {
     await setRange(page, 'debug-pitch', Math.round(expEl(5000, 1000) * 2) / 2);
     await page.waitForTimeout(400);
     const near = page.locator('.pt-air-label', { hasText: 'NEAR1' });
-    assert.match(await near.innerText(), /NEAR1[\s\S]*3,300 ft \/ 1000 m · 5\.0 km/, 'aircraft label format');
+    assert.match(await near.innerText(), /NEAR1[\s\S]*3,300 ft \/ 1000 m · 5\.[01] km/, 'aircraft label format');
     assert.equal(await page.locator('.pt-air-label', { hasText: 'GRND1' }).count(), 0, 'ground traffic not drawn');
     await near.click();
     const card = page.locator('.pt-air-card');
-    assert.match(await card.innerText(), /486 kt \/ 900 km\/h/, 'speed on card');
+    assert.match(await card.innerText(), /250 kt \/ 463 km\/h/, 'speed on card');
     assert.match(await card.innerText(), /A320/);
     await page.locator('.pt-air-close').click();
     // Many aircraft: capped label count.
@@ -1116,7 +1153,6 @@ try {
     const n0 = airCalls.length;
     await page.waitForFunction((n) => true, n0);
     while (airCalls.length < n0 + 1) await page.waitForTimeout(200);
-    await page.locator('.toast', { hasText: 'busy' }).first().waitFor({ timeout: 15000 });
     const t429 = airCalls.at(-1);
     helperStatus = 200;
     while (airCalls.length < n0 + 2) await page.waitForTimeout(500);

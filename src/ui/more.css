@@ -4,7 +4,7 @@
 .pt-sheet.pt-more .pt-more-poi { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; flex: none; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35); }
 .pt-sheet.pt-more .pt-more-poi svg { display: block; }
 .pt-sheet.pt-more .pt-more-htext { flex: 1; min-width: 0; }
-.pt-sheet.pt-more h2.pt-more-name { font-size: 26px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.08; color: #fff; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-sheet.pt-more h2.pt-more-name { font-size: 26px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.08; color: #fff; margin: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
 .pt-sheet.pt-more .pt-more-sub { font-size: 15px; color: var(--pt-label2); margin-top: 3px; line-height: 1.3; }
 .pt-sheet.pt-more .pt-more-x { margin-left: auto; width: 44px; height: 44px; display: grid; place-items: center; align-self: flex-start; margin-top: -4px; margin-right: -8px; flex: none; }
 .pt-sheet.pt-more .pt-more-xc { width: 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, 0.12); display: grid; place-items: center; }

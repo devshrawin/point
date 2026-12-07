@@ -394,8 +394,8 @@ export function mountApp(root: HTMLElement): void {
     },
     onExport(kind) {
       const pins = locks.map((l) => (l.method === 'shared' ? { ...l, distance: undefined, bearing: undefined } : l));
-      if (kind === 'geojson') download('point-pins.geojson', 'application/geo+json', JSON.stringify(pinsToGeoJSON(pins), null, 2));
-      else download('point-pins.kml', 'application/vnd.google-earth.kml+xml', pinsToKML(pins));
+      if (kind === 'geojson') download('point-pins.geojson', 'application/geo+json', JSON.stringify(pinsToGeoJSON(pins), null, 2)).catch(() => toast('Could not export the pins', 'error'));
+      else download('point-pins.kml', 'application/vnd.google-earth.kml+xml', pinsToKML(pins)).catch(() => toast('Could not export the pins', 'error'));
     },
     onClear() {
       locks = [];
@@ -900,7 +900,24 @@ export function mountApp(root: HTMLElement): void {
   function newId(): string {
     return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   }
-  function download(name: string, mime: string, text: string): void {
+  /**
+   * Save a text file. iOS home-screen apps ignore <a download> for blobs, so there (or wherever the download
+   * attribute is missing) the share sheet is used when it can take files; otherwise a normal blob download.
+   */
+  async function download(name: string, mime: string, text: string): Promise<void> {
+    const standalone = (navigator as Navigator & { standalone?: boolean }).standalone === true;
+    const canDownload = 'download' in HTMLAnchorElement.prototype && !standalone;
+    if (!canDownload && typeof navigator.share === 'function' && typeof File !== 'undefined') {
+      const file = new File([text], name, { type: mime });
+      if (navigator.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: name });
+          return;
+        } catch (e) {
+          if ((e as Error).name === 'AbortError') return; // the user closed the share sheet
+        }
+      }
+    }
     const url = URL.createObjectURL(new Blob([text], { type: mime }));
     const a = el('a', { href: url, download: name });
     document.body.append(a);
