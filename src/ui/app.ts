@@ -72,6 +72,9 @@ const FLOOR_ASK_MS = 20_000;
 const TALL_BUILDING_LEVELS = 4;
 /** A floor set at one spot stops applying once the (smoothed) position is this far away, plus its accuracy (m). */
 const FLOOR_SPOT_LEAVE_M = 80;
+/** A fix with a larger radius than this is "coarse" (cell / IP location). */
+const COARSE_FIX_M = 150;
+const COARSE_WAIT_MS = 15_000;
 /** Look up the building the user is in again after moving this far (m) / at most this often (ms). */
 const HOME_BUILDING_MOVE_M = 40;
 const HOME_BUILDING_MIN_MS = 30_000;
@@ -1266,11 +1269,25 @@ export function mountApp(root: HTMLElement): void {
   window.addEventListener('orientationchange', checkOrientationOverlay);
   checkOrientationOverlay();
 
+  /** Persistent banner (one per key) with an optional Reload button. */
+  function showBanner(key: string, msg: string, reload = true): HTMLElement {
+    document.querySelector(`.banner[data-key="${key}"]`)?.remove();
+    const b = el('div', { class: 'banner', role: 'alert', 'data-key': key, 'data-testid': `banner-${key}` },
+      el('span', { class: 'banner-text' }, msg),
+      reload ? el('button', { class: 'btn', 'data-testid': `banner-${key}-reload`, onclick: () => location.reload() }, 'Reload') : null,
+      el('button', { class: 'banner-close', 'aria-label': 'Dismiss', onclick: () => b.remove() }, '✕'),
+    );
+    document.body.append(b);
+    return b;
+  }
+  const hideBanner = (key: string): void => document.querySelector(`.banner[data-key="${key}"]`)?.remove();
+
   async function openCamera(): Promise<void> {
     try {
-      stream = await startCamera(video);
+      stream = await startCamera(video, { onEnded: () => { if (!document.hidden) void openCamera(); } });
+      hideBanner('camera');
     } catch (e) {
-      toast((e as Error).message, 'error', 8000);
+      showBanner('camera', (e as Error).message);
     }
   }
 
@@ -1280,7 +1297,8 @@ export function mountApp(root: HTMLElement): void {
       stream?.getTracks().forEach((t) => t.stop());
       geo.stop();
     } else {
-      if (!geoDeniedShown) geo.start();
+      geo.start(); // retry on every foreground (permission may have been granted in Settings meanwhile)
+      void refreshPois();
       if (!stream || stream.getTracks().every((t) => t.readyState === 'ended')) void openCamera();
       dirty = true;
     }
@@ -1297,6 +1315,7 @@ export function mountApp(root: HTMLElement): void {
     const b = el('div', { class: 'banner', role: 'alert', 'data-testid': 'motion-denied' },
       el('span', { class: 'banner-text' }, msg),
       el('button', { class: 'btn', 'data-testid': 'manual-controls', onclick: () => { enableDebugPanel(); b.remove(); } }, 'Use manual controls'),
+      el('button', { class: 'btn', 'data-testid': 'motion-reload', onclick: () => location.reload() }, 'Reload'),
       el('button', { class: 'banner-close', 'aria-label': 'Dismiss', onclick: () => b.remove() }, '✕'),
     );
     document.body.append(b);
@@ -1365,11 +1384,26 @@ export function mountApp(root: HTMLElement): void {
       orientation.setManual({ heading: 0, pitch: 0 }); // explicit debug mode: sliders drive the pose
     }
 
-    geo.onPosition((p) => {
-      pos = p;
+    /** Fixes with a huge radius (cell / IP) feed position-derived fetches only if nothing better arrives in time. */
+    let coarseSince = 0;
+    let coarseTimer: ReturnType<typeof setTimeout> | undefined;
+    function onFix(p: Position): void {
+      const coarse = p.accuracy > COARSE_FIX_M;
+      hud.coarse = coarse;
+      if (!coarse) {
+        coarseSince = 0;
+        hideBanner('geo');
+      } else {
+        coarseSince ||= Date.now();
+        if (Date.now() - coarseSince < COARSE_WAIT_MS) {
+          clearTimeout(coarseTimer);
+          coarseTimer = setTimeout(() => pos && pos.accuracy > COARSE_FIX_M && onFix(pos), COARSE_WAIT_MS + 50);
+          dirty = true;
+          return;
+        }
+      }
       smoothPos = !smoothPos || haversine(smoothPos, p) > 2000 ? { lat: p.lat, lon: p.lon } : { lat: smoothPos.lat + 0.25 * (p.lat - smoothPos.lat), lon: smoothPos.lon + 0.25 * (p.lon - smoothPos.lon) };
       firstFixAt ||= Date.now();
-      debugUi.setPos(p.lat, p.lon);
       if (!declAt || haversine(declAt, p) > 5000) {
         declAt = { lat: p.lat, lon: p.lon };
         orientation.setLocation(p.lat, p.lon);
@@ -1381,6 +1415,12 @@ export function mountApp(root: HTMLElement): void {
       updateGround(p);
       void refreshPois();
       dirty = true;
+    }
+    geo.onPosition((p) => {
+      pos = p;
+      debugUi.setPos(p.lat, p.lon);
+      dirty = true;
+      onFix(p);
     });
     let gpsWaitToasted = false;
     geo.onError((e) => {
@@ -1389,6 +1429,7 @@ export function mountApp(root: HTMLElement): void {
           geoDeniedShown = true;
           toast('Location permission denied: Point cannot work without GPS', 'error', 8000);
         }
+        showBanner('geo', 'Location is blocked. Enable it in Settings for this site, then reload.');
         return;
       }
       if (e.code === e.TIMEOUT) {
@@ -1400,8 +1441,8 @@ export function mountApp(root: HTMLElement): void {
       toast(`Location error: ${e.message}`, 'error', 8000);
     });
     orientation.subscribe(() => (dirty = true));
-    setInterval(() => void refreshPois(), 20_000);
-    setInterval(checkFloorPrompt, 2000);
+    setInterval(() => !document.hidden && void refreshPois(), 20_000);
+    setInterval(() => !document.hidden && checkFloorPrompt(), 2000);
 
     const ro = new ResizeObserver((entries) => {
       const r = entries[0].contentRect;

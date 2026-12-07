@@ -215,6 +215,8 @@ export class Hud {
   /** Where the user stands: places are named geometrically from here (see poiOnAim). */
   observer: LatLon | null = null;
   fov = 53;
+  /** The GPS fix is still coarse (cell / IP): the idle hint says so. */
+  coarse = false;
 
   private shown: View | null = null;
   private cand: { key: string; since: number } = { key: '', since: 0 };
@@ -442,7 +444,7 @@ export class Hud {
     if (o.heading === null || o.pitch === null) return status('Waiting for the compass…');
     if (o.pitch > 80) return status('Tilt down a little');
     if (o.pitch < -80) return status('Raise your phone a little');
-    if (!t) return status('Point at something far away');
+    if (!t) return status(this.coarse ? 'Improving GPS accuracy…' : 'Point at something far away');
     if (t.method === 'none') return status('Tilt down a little');
     const confidence = confidenceWords(t, o.accuracyDeg);
     const rough = confidence === 'Rough guess';

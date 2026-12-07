@@ -67,6 +67,13 @@ MSL, so pass `eyeElev` as MSL too. Label arrow assumes roughly heading-up screen
 attribution text, call `ctl.stop()` and `layer.destroy()` on teardown. Tests run in node; DOM and map code are
 type-checked only (not unit-tested). Run: `npx vitest run src/features/aircraft`.
 
+## Helper address and errors
+- `normalizeHelperUrl()` (used by `proxyProvider` and identify's `identifyUrl`): trims/removes spaces, adds a missing `https://`,
+  upgrades `http://` to `https://` (mixed content) except localhost/LAN, drops `?query`/`#hash`/trailing slashes.
+- A failed poll rethrows the error of the highest-priority provider (the user's helper first), so the UI can tell
+  "HTTP 429 (rate limited)" / "Timed out" / "Not aircraft data (the reply was not JSON)" from a network TypeError.
+- `"ac": null` is an empty sky. Aircraft with a fix older than 90 s (`STALE_S`) are dropped by `Extrapolator.get`.
+
 ## Known limitations
 - Altitude datum: readsb `alt_geom` is height above the WGS84 ellipsoid, whereas the observer's eye elevation
   is roughly MSL. The geoid undulation (up to about +-100 m depending on location) is not corrected, so
