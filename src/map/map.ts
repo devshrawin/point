@@ -190,7 +190,7 @@ export class PointMap {
       };
       for (const f of fc.features) if (f.geometry.type !== 'Polygon') add((f.geometry as GeoJSON.LineString).coordinates);
       this.setFollowing(false);
-      if (!b.isEmpty()) this.map.fitBounds(b, { padding: this.pad(50), maxZoom: 16, duration: 500, bearing: 0 });
+      if (!b.isEmpty()) this.fit(b, 50, { bearing: 0 });
     });
   }
 
@@ -343,6 +343,16 @@ export class PointMap {
     return { top: f(p.top + extra), bottom: f(p.bottom + extra), left: f(p.left + extra), right: f(p.right + extra) };
   }
 
+  /**
+   * fitBounds adds the camera's current padding (set by the follow view) to the padding option, which can
+   * leave no room at all ("Map cannot fit within canvas"). Clear the camera padding first.
+   */
+  private fit(b: LngLatBounds, extra: number, opts: { bearing?: number }): void {
+    this.map.resize();
+    this.map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+    this.map.fitBounds(b, { padding: this.pad(extra), maxZoom: 16, duration: 500, ...opts });
+  }
+
   private render(v: MapView, force: boolean): void {
     const { user } = v;
     if (!user) return;
@@ -438,7 +448,7 @@ export class PointMap {
       const b = new LngLatBounds();
       for (const p of points) b.extend([p.lon, p.lat]);
       this.setFollowing(false);
-      if (!b.isEmpty()) this.map.fitBounds(b, { padding: this.pad(40), maxZoom: 16, duration: 500 });
+      if (!b.isEmpty()) this.fit(b, 40, {});
     });
   }
 
