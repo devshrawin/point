@@ -15,6 +15,29 @@ describe('CoverageTracker', () => {
     for (let i = 0; i < 120; i++) c.add(90 + 90 * Math.sin(i / 8), 90 + 30 * Math.sin(i / 5), 30 * Math.sin(i / 3));
     expect(c.done).toBe(true);
   });
+  it('time to complete: realistic figure-8 (0.5 Hz, +-60 yaw, +-30 pitch/roll) finishes well inside 12 s from any start heading', () => {
+    for (let start = 0; start < 360; start += 15) {
+      const c = new CoverageTracker();
+      let doneAt = -1;
+      for (let i = 0; i <= 12 * 60 && doneAt < 0; i++) {
+        const t = i / 60;
+        const ph = 2 * Math.PI * 0.5 * t;
+        // figure-8: yaw at f, pitch/roll at 2f (beta around 90 = phone upright)
+        c.add(start + 60 * Math.sin(ph), 90 + 30 * Math.sin(2 * ph), 30 * Math.sin(2 * ph + 1));
+        if (c.done) doneAt = t;
+      }
+      expect(doneAt, `start=${start}`).toBeGreaterThan(0);
+      expect(doneAt, `start=${start}`).toBeLessThan(12);
+    }
+  });
+  it('a timid wave (+-20 yaw) does not complete in 12 s', () => {
+    const c = new CoverageTracker();
+    for (let i = 0; i <= 12 * 60; i++) {
+      const ph = 2 * Math.PI * 0.5 * (i / 60);
+      c.add(100 + 20 * Math.sin(ph), 90 + 30 * Math.sin(2 * ph), 30 * Math.sin(2 * ph + 1));
+    }
+    expect(c.done).toBe(false);
+  });
   it('stays incomplete when held still', () => {
     const c = new CoverageTracker();
     for (let i = 0; i < 100; i++) c.add(10 + (i % 3), 80, 2);
@@ -65,6 +88,41 @@ describe('showCalibration', () => {
     await p;
     expect(document.querySelector('[data-testid="calibrate"]')).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('iOS: accuracy improving 45 -> 12 over 10 s completes (OK hold, then good) and shows step 2', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+    const o = fakeOrientation({ source: 'ios', accuracyDeg: 45 });
+    const st = (o as unknown as { state: { accuracyDeg: number } }).state;
+    const p = showCalibration(o);
+    const title = (): string => document.querySelector('.cal-title')?.textContent ?? '';
+    let doneAt = -1;
+    for (let ms = 0; ms <= 20_000 && doneAt < 0; ms += 100) {
+      st.accuracyDeg = Math.max(12, 45 - (33 * ms) / 10_000);
+      await vi.advanceTimersByTimeAsync(100);
+      if (/ready/.test(title())) doneAt = ms;
+    }
+    expect(doneAt).toBeGreaterThan(0);
+    expect(doneAt).toBeLessThan(13_000); // reaches <=15 at ~9.1 s, +1 s hold
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(title()).toMatch(/Now point/);
+    (document.querySelector('[data-testid="cal-next"]') as HTMLElement).click();
+    await p;
+  });
+
+  it('iOS: accuracy stuck at 22 completes via the OK hold, stuck at 40 does not', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+    const o = fakeOrientation({ source: 'ios', accuracyDeg: 22 });
+    const p = showCalibration(o);
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(document.querySelector('.cal-title')?.textContent).toMatch(/ready/);
+    (document.querySelector('[data-testid="cal-skip"]') as HTMLElement).click();
+    await p;
+    const q = showCalibration(fakeOrientation({ source: 'ios', accuracyDeg: 40 }));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(document.querySelector('.cal-title')?.textContent).not.toMatch(/ready/);
+    (document.querySelector('[data-testid="cal-skip"]') as HTMLElement).click();
+    await q;
   });
 
   it('with no motion data it says so and Skip still works', async () => {

@@ -1,4 +1,5 @@
 import { createAircraftSource, type AircraftSource, type FetchLike, type Provider } from './sources';
+import { createMslConverter, loadGeoid, type UndulationFn } from './msl';
 import type { Aircraft, Observer } from './types';
 
 export interface ControllerOptions {
@@ -13,6 +14,8 @@ export interface ControllerOptions {
   /** Override for tests/special environments. */
   isHidden?: () => boolean;
   source?: AircraftSource;
+  /** Geoid loader (tests). Default lazy-imports src/sensors/geoid. Resolve null to skip the MSL correction. */
+  loadGeoid?: () => Promise<UndulationFn | null>;
 }
 
 export interface AircraftUpdate {
@@ -28,6 +31,10 @@ export interface AircraftController {
   onUpdate(cb: (u: AircraftUpdate) => void): () => void;
   onError(cb: (e: unknown) => void): () => void;
   getAircraft(): Aircraft[];
+  /** Airborne aircraft in the latest poll (0 before the first one). */
+  readonly count: number;
+  /** Fires with the airborne count after every successful poll. Returns unsubscribe. */
+  onCount(cb: (n: number) => void): () => void;
   isRunning(): boolean;
 }
 
@@ -45,6 +52,9 @@ export function createAircraftController(opts: ControllerOptions): AircraftContr
   const isHidden = opts.isHidden ?? (() => typeof document !== 'undefined' && document.hidden);
   const updateCbs = new Set<(u: AircraftUpdate) => void>();
   const errCbs = new Set<(e: unknown) => void>();
+  const countCbs = new Set<(n: number) => void>();
+  let conv: ReturnType<typeof createMslConverter> | null = null;
+  const geoidLoader = opts.loadGeoid ?? loadGeoid;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
   let inflight = false;
@@ -77,10 +87,18 @@ export function createAircraftController(opts: ControllerOptions): AircraftContr
     const gen = generation;
     try {
       const res = await source.fetchNearby(obs.lat, obs.lon, radiusKm);
+      // alt_geom is ellipsoidal; convert to MSL (the eye elevation datum) before anyone uses it.
+      let list = res.aircraft;
+      if (list.some((a) => a.altEllipsoidal)) {
+        const n = await geoidLoader().catch(() => null);
+        if (n) list = (conv ??= createMslConverter(n))(list);
+      }
       if (gen === generation && running) {
-        latest = res.aircraft;
-        const u = { aircraft: res.aircraft, provider: res.provider, ts: now() };
+        latest = list;
+        const u = { aircraft: list, provider: res.provider, ts: now() };
         for (const cb of [...updateCbs]) cb(u);
+        const n = list.filter((a) => !a.onGround).length;
+        for (const cb of [...countCbs]) cb(n);
       }
     } catch (e) {
       if (gen === generation && running) for (const cb of [...errCbs]) cb(e);
@@ -101,6 +119,7 @@ export function createAircraftController(opts: ControllerOptions): AircraftContr
     start() {
       if (running) return;
       running = true;
+      void geoidLoader().catch(() => null); // prefetch the chunk so the first poll is not delayed
       if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis);
       schedule(0);
     },
@@ -120,6 +139,13 @@ export function createAircraftController(opts: ControllerOptions): AircraftContr
       return () => errCbs.delete(cb);
     },
     getAircraft: () => latest,
+    get count() {
+      return latest.filter((a) => !a.onGround).length;
+    },
+    onCount(cb) {
+      countCbs.add(cb);
+      return () => countCbs.delete(cb);
+    },
     isRunning: () => running,
   };
 }

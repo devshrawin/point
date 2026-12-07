@@ -1,0 +1,17 @@
+/* Start screen refinements (base .start rules live in style.css). */
+.start .lead { margin-bottom: 14px; }
+.start .feats { margin-bottom: 16px; gap: 8px; }
+.start .btn.big { min-height: 68px; font-size: 24px; letter-spacing: 0.2px; box-shadow: 0 8px 24px rgba(45, 108, 255, 0.35); }
+.start .btn.big:disabled { box-shadow: none; }
+.start .notes { font-size: 12.5px; line-height: 1.4; }
+/* Small phones (iPhone SE class): keep Start above the fold. */
+@media (max-height: 640px) {
+  .start { padding-top: calc(var(--sat) + 12px); padding-bottom: calc(var(--sab) + 12px); }
+  .start-logo { width: 52px; height: 52px; border-radius: 16px; margin-bottom: 4px; }
+  .start-logo .feat-icon { width: 32px; height: 32px; }
+  .start h1 { font-size: 36px; }
+  .start .lead { font-size: 16px; margin-bottom: 10px; }
+  .start .feat span { display: none; }
+  .start .feat { padding: 8px 12px; }
+  .start .feats { margin-bottom: 12px; }
+}

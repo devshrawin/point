@@ -96,12 +96,6 @@ const ZERO_POSE: Pose & { lat: number; lon: number; eyeElev: number } = { lat: 0
 
 export function mountApp(root: HTMLElement): void {
   const settings: Settings = loadSettings();
-  // Out-of-range stored numbers (hand-edited / corrupt storage) must not break the maths.
-  const clampNum = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
-  settings.fov = clampNum(settings.fov, 20, 120);
-  settings.eyeHeight = clampNum(settings.eyeHeight, 0, 500);
-  settings.headingOffset = clampNum(settings.headingOffset, -180, 180);
-  settings.pitchOffset = clampNum(settings.pitchOffset, -45, 45);
   let locks: LockedPin[] = loadLocks();
   const orientation = new OrientationSensor();
   const geo = new GeoSensor();
@@ -268,6 +262,7 @@ export function mountApp(root: HTMLElement): void {
   identifyBtn.el.replaceChildren(svg(I_SPARKLE));
   identifyCard.el.dataset.testid = 'identify-card';
   async function runIdentify(): Promise<void> {
+    if (!settings.aiIdentify) return;
     identifyCtl?.abort();
     const ctl = (identifyCtl = new AbortController());
     identifyCard.showLoading();
@@ -493,7 +488,9 @@ export function mountApp(root: HTMLElement): void {
     onMap: () => openMap(),
     onSavePin: () => lock(),
     onPhoto: () => void capture(),
-    onIdentify: () => identifyBtn.el.click(),
+    onIdentify: () => {
+      if (settings.aiIdentify) identifyBtn.el.click();
+    },
     getHeight() {
       const h = effectiveEyeHeight();
       const auto = settings.eyeHeightMode !== 'manual';
@@ -520,6 +517,7 @@ export function mountApp(root: HTMLElement): void {
       },
     },
     getPinCount: () => locks.length,
+    getAircraftCount: () => (settings.showAircraft && airCtl ? airCount : null),
     onPins: () => locksSheet.show(),
     onSettings: () => settingsSheet.show(),
     getTech: () => ({ ...hud.tech(), ...heightTech() }),
@@ -655,6 +653,8 @@ export function mountApp(root: HTMLElement): void {
 
   // ---- aircraft ----
   let airCtl: AircraftController | null = null;
+  /** Aircraft in the latest update (null until the first one arrives). */
+  let airCount: number | null = null;
   let airProxy = '';
   let airMap: AircraftMapLayer | null = null;
   let airErrorShown = false;
@@ -666,6 +666,7 @@ export function mountApp(root: HTMLElement): void {
       if (airCtl && airProxy !== settings.aircraftProxy) {
         airCtl.stop();
         airCtl = null;
+        airCount = null;
       }
       if (!airCtl) {
         airProxy = settings.aircraftProxy;
@@ -685,6 +686,8 @@ export function mountApp(root: HTMLElement): void {
             airFirst = false;
             if (u.aircraft.length === 0) toast('No aircraft within 40 km right now', 'info', 4000);
           }
+          airCount = u.aircraft.length;
+          moreSheet.refresh();
           airLayer.setData(u.aircraft);
           airMap?.update(u.aircraft);
           dirty = true;
@@ -702,6 +705,7 @@ export function mountApp(root: HTMLElement): void {
       airCtl.start();
     } else {
       airCtl?.stop();
+      airCount = null;
       airLayer.setData([]);
       airLayer.select(null);
       airMap?.update([]);

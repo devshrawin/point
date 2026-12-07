@@ -4,15 +4,25 @@ import { trapDialog, type DialogHandle } from './a11y';
 import type { OrientationSensor } from '../sensors/orientation';
 
 const KEY = 'point.calibrated.v1';
-/** iOS webkitCompassAccuracy thresholds, degrees. */
+/** iOS webkitCompassAccuracy thresholds, degrees (smaller = better). */
+/** At or below this the compass is good (Apple documents ~15 deg as a usable heading). */
 export const GOOD_DEG = 15;
+/** At or below this it is acceptable if it stays there for OK_HOLD_MS (iOS sometimes never reports better than ~20). */
 export const OK_DEG = 25;
+/** Worse than this for REPROMPT_BAD_MS triggers the re-calibration pill. */
 export const BAD_DEG = 30;
+/** Minimum time the card is shown so the user sees what to do, even with an already-good compass. */
 const MIN_DWELL_MS = 2500;
+/** Accuracy must stay <= OK_DEG this long to finish when it never reaches GOOD_DEG. */
 const OK_HOLD_MS = 3000;
+/** Accuracy must stay <= GOOD_DEG this long (rejects a single lucky reading). */
 const GOOD_HOLD_MS = 1000;
+/** Accuracy must stay > BAD_DEG this long before the pill appears. */
 const REPROMPT_BAD_MS = 5000;
+/** Minimum gap between pills. */
 const REPROMPT_GAP_MS = 120_000;
+/** Accuracy reported when uncalibrated (webkitCompassAccuracy < 0): maps to 0% progress. */
+const UNCALIBRATED_DEG = 45;
 /** No orientation data at all after this long: say so instead of leaving a dead progress bar. */
 const NO_DATA_MS = 6000;
 
@@ -21,11 +31,15 @@ let cardsOpen = 0;
 
 /**
  * Motion coverage for devices without a compass accuracy value (Android): a figure-8 wave sweeps the
- * heading through part of the circle and swings pitch and roll. Done at >= 4 of 8 heading octants
- * (a wrist-wave rarely sweeps more than ~180 degrees of yaw) and >= 45 degrees of beta and gamma range.
+ * heading through part of the circle and swings pitch and roll. Done when the yaw has touched
+ * >= YAW_BINS_REQUIRED bins of YAW_BIN_DEG (6 x 22.5 = a contiguous sweep of more than 90 degrees; a
+ * relaxed figure-8 does ~+-60 = 120 degrees, which always touches 6 or more bins regardless of where the
+ * wave starts, whereas coarser 45-degree octants could miss by landing on a bin edge) and
+ * >= SWING_DEG of beta and gamma range each (a real figure-8 rolls and pitches by +-30 = 60 degrees).
  */
 export class CoverageTracker {
-  static readonly OCTANTS = 4;
+  static readonly YAW_BIN_DEG = 22.5;
+  static readonly YAW_BINS_REQUIRED = 6;
   static readonly SWING_DEG = 45;
   private octants = new Set<number>();
   private bMin = Infinity;
@@ -37,7 +51,7 @@ export class CoverageTracker {
 
   add(alpha: number | null, beta: number | null, gamma: number | null): void {
     if ([alpha, beta, gamma].some((v) => v !== null && Number.isFinite(v))) this.samples++;
-    if (alpha !== null && Number.isFinite(alpha)) this.octants.add(Math.floor((((alpha % 360) + 360) % 360) / 45));
+    if (alpha !== null && Number.isFinite(alpha)) this.octants.add(Math.floor((((alpha % 360) + 360) % 360) / CoverageTracker.YAW_BIN_DEG));
     if (beta !== null && Number.isFinite(beta)) {
       this.bMin = Math.min(this.bMin, beta);
       this.bMax = Math.max(this.bMax, beta);
@@ -50,7 +64,7 @@ export class CoverageTracker {
 
   private parts(): [number, number, number] {
     const range = (lo: number, hi: number): number => (hi >= lo ? Math.min(1, (hi - lo) / CoverageTracker.SWING_DEG) : 0);
-    return [Math.min(1, this.octants.size / CoverageTracker.OCTANTS), range(this.bMin, this.bMax), range(this.gMin, this.gMax)];
+    return [Math.min(1, this.octants.size / CoverageTracker.YAW_BINS_REQUIRED), range(this.bMin, this.bMax), range(this.gMin, this.gMax)];
   }
 
   get done(): boolean {
@@ -65,9 +79,9 @@ export class CoverageTracker {
   }
 }
 
-/** iOS accuracy to a 0..1 fill (45 deg = uncalibrated -> 0, <= 15 deg -> 1). */
+/** iOS accuracy to a 0..1 fill (UNCALIBRATED_DEG = uncalibrated -> 0, <= 15 deg -> 1). */
 export function accuracyProgress(deg: number): number {
-  return Math.max(0, Math.min(1, (45 - deg) / (45 - GOOD_DEG)));
+  return Math.max(0, Math.min(1, (UNCALIBRATED_DEG - deg) / (UNCALIBRATED_DEG - GOOD_DEG)));
 }
 
 export function wasCalibratedBefore(): boolean {

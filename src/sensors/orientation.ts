@@ -1,6 +1,7 @@
 import { norm360 } from '../geo/math';
 import { getDeclination, onDeclinationReady } from './declination';
 import { circularLowPass, lowPass } from './filters';
+import { FUSED_HEADING, HeadingFuser } from './headingFusion';
 import { cameraPose } from './pose';
 
 export type OrientationSource = 'ios' | 'absolute' | 'manual' | 'none';
@@ -37,6 +38,11 @@ const CALIBRATION_FLAG_MS = 15_000;
 /** No orientation sample for this long: treat the next one as a fresh start (no smoothing from stale state). */
 const STALE_GAP_MS = 1500;
 
+function screenAngle(): number | undefined {
+  const a = typeof screen !== 'undefined' ? screen.orientation?.angle : undefined;
+  return typeof a === 'number' ? a : undefined;
+}
+
 export class OrientationSensor {
   private magHeading: number | null = null; // smoothed, magnetic (or sensor-native) heading
   private pitch: number | null = null;
@@ -52,6 +58,7 @@ export class OrientationSensor {
   private sawAbsolute = false;
   private lastSampleAt = -Infinity;
   private snapHeading = false;
+  private fuser = new HeadingFuser();
   /** Clock override for tests (ms). */
   now: () => number = () => performance.now();
   settings: OrientationSettings = { useDeclination: true, headingOffset: 0 };
@@ -157,6 +164,7 @@ export class OrientationSensor {
     const t = this.now();
     if (t - this.lastSampleAt > STALE_GAP_MS) {
       this.snapHeading = true;
+      this.fuser.reset(); // the (relative) alpha frame may have changed while we were not receiving events
       this.pitch = null;
       this.roll = null;
     }
@@ -210,8 +218,14 @@ export class OrientationSensor {
         if (typeof acc === 'number') this.needsCalibration = false;
       }
       const p = cameraPose(alpha, beta, gamma);
-      // Straight up/down the compass heading of the camera is ill-defined: hold the last one.
-      if (Math.abs(p.pitch) <= HOLD_PITCH_DEG) this.smoothHeading(e.webkitCompassHeading);
+      if (FUSED_HEADING && Number.isFinite(e.alpha)) {
+        // Tilted far up/down webkit's heading degenerates: fuse it with the pose heading (see headingFusion).
+        const h = this.fuser.update({ webkit: e.webkitCompassHeading, accuracy: acc, alpha, beta, gamma, t: this.now(), screenAngle: screenAngle() });
+        if (h !== null) this.smoothHeading(h);
+      } else if (Math.abs(p.pitch) <= HOLD_PITCH_DEG) {
+        // Straight up/down the compass heading of the camera is ill-defined: hold the last one.
+        this.smoothHeading(e.webkitCompassHeading);
+      }
       this.source = 'ios';
       this.updatePitchRoll(alpha, beta, gamma);
       this.emit();

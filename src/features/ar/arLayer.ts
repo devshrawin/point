@@ -1,3 +1,4 @@
+import { pickNearest, type PickBox } from './pick';
 import { declutter, poiPriority, type LabelInput } from './declutter';
 import type { Poi } from './pois';
 import { projectToScreen, type ArCamera, type ArPose } from './project';
@@ -29,7 +30,6 @@ const CSS = `
 .pt-ar-dot{position:absolute;left:-3px;top:-3px;width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.9);box-shadow:0 0 0 1px rgba(0,0,0,.18),0 0 4px rgba(0,0,0,.35)}
 .pt-ar-leader{position:absolute;left:-.5px;top:0;width:1px;background:rgba(255,255,255,.6);transform-origin:0 0}
 .pt-ar-pill{position:absolute;left:0;top:0;box-sizing:border-box;margin:0;padding:0 2px;border:0;border-radius:6px;background:none;color:rgba(255,255,255,.95);font:600 12px/${LABEL_HEIGHT}px -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;letter-spacing:-.01em;text-align:center;white-space:nowrap;overflow:visible;text-overflow:clip;pointer-events:auto;touch-action:manipulation;cursor:pointer;text-shadow:0 0 2px rgba(0,0,0,.6),0 1px 6px rgba(0,0,0,.5),0 0 12px rgba(0,0,0,.25)}
-.pt-ar-pill::before{content:"";position:absolute;left:-6px;right:-6px;top:-10px;bottom:-10px}
 .pt-ar-pill small{display:inline;margin-left:4px;font-size:12px;font-weight:500;opacity:.78}
 `;
 
@@ -73,6 +73,20 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
   let lastKey = '';
   let lastPois: Poi[] | null = null;
   let destroyed = false;
+  // Pill boxes in container coordinates, for hit-slop picking (see pick.ts).
+  let boxes: PickBox[] = [];
+  const onTap = (e: MouseEvent): void => {
+    if (e.detail === 0 || !onSelect) return; // keyboard activation hits the button itself
+    const t = e.target as Element | null;
+    if (t?.closest('button,a,input,select,textarea,[role=button]')) return; // a real control (incl. a pill) was hit directly
+    const r = root.getBoundingClientRect();
+    const id = pickNearest(e.clientX - r.left, e.clientY - r.top, boxes);
+    const it = id ? items.get(id) : undefined;
+    if (!it) return;
+    e.stopPropagation();
+    onSelect(it.poi);
+  };
+  container.addEventListener('click', onTap);
 
   const schedule = (): void => {
     if (!raf && !destroyed) raf = requestAnimationFrame(render);
@@ -129,6 +143,7 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
       lift: 14,
     });
     const used = new Set<string>();
+    boxes = placed.map((p) => ({ id: p.id, left: p.left, top: p.top, width: p.width, height: p.height }));
     for (const p of placed) {
       const m = meta.get(p.id)!;
       used.add(p.id);
@@ -194,6 +209,7 @@ export function createArLayer(container: HTMLElement, options: ArLayerOptions = 
     },
     destroy() {
       destroyed = true;
+      container.removeEventListener('click', onTap);
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       items.clear();

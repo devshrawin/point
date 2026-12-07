@@ -49,6 +49,15 @@ export const DEFAULT_SETTINGS: Settings = {
   geminiModel: '',
 };
 
+/** Valid ranges for the numeric settings; stored values outside are clamped (hand-edited / corrupt storage). */
+export const SETTINGS_RANGES: Partial<Record<keyof Settings, [number, number]>> = {
+  fov: [40, 100],
+  eyeHeight: [0, 500],
+  headingOffset: [-180, 180],
+  pitchOffset: [-45, 45],
+};
+const MAX_STRING = 300;
+
 const KEY = 'point.settings.v1';
 /** Stored schema version. Only keys that differ from the defaults are stored, so changed defaults reach users. */
 export const SETTINGS_VERSION = 2;
@@ -83,8 +92,10 @@ export function loadSettings(): Settings {
     if (typeof v !== typeof def) continue; // wrong type: drop
     if (typeof v === 'number' && !Number.isFinite(v)) continue;
     if (k === 'eyeHeightMode' && v !== 'auto' && v !== 'manual') continue;
+    if (typeof v === 'string' && v.length > MAX_STRING) continue;
     if (k === 'identifyProvider' && v !== 'claude' && v !== 'gemini' && v !== 'gemini-key') continue;
-    out[k] = v;
+    const range = SETTINGS_RANGES[k];
+    out[k] = range && typeof v === 'number' ? Math.min(range[1], Math.max(range[0], v)) : v;
   }
   return out as unknown as Settings;
 }

@@ -125,4 +125,22 @@ describe('OrientationSensor (iOS path)', () => {
     expect(s.state.heading).toBeNull();
     expect(s.state.pitch as number).toBeCloseTo(10, 5);
   });
+
+  it('end to end: webkit flips at high pitch, the smoothed heading stays on the true one', () => {
+    const { s, clock } = make();
+    const ios = (h: number, p: number, webkit: number): void => fire('deviceorientation', { alpha: (360 - h + 50) % 360, beta: 90 + p, gamma: 0, absolute: false, webkitCompassHeading: webkit, webkitCompassAccuracy: 10 });
+    for (let i = 0; i < 120; i++) {
+      clock.t += 16;
+      ios(100, 0, 100);
+    }
+    let worst = 0;
+    for (let i = 0; i < 240; i++) {
+      clock.t += 16;
+      const p = Math.min(78, i * 0.5);
+      const h = 100 + i * 0.25;
+      ios(h, p, p > 50 ? (h + 180) % 360 : h); // webkit flips by 180
+      worst = Math.max(worst, Math.abs(((s.state.heading as number) - h + 540) % 360 - 180));
+    }
+    expect(worst).toBeLessThan(6); // smoother lag only
+  });
 });

@@ -11,6 +11,7 @@
 .pt-sheet.pt-more .pt-more-x:active .pt-more-xc { background: rgba(255, 255, 255, 0.22); }
 
 /* quick actions */
+.pt-sheet.pt-more .pt-acts[data-n="3"] { grid-template-columns: repeat(3, 1fr); }
 .pt-sheet.pt-more .pt-acts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 18px 0 20px; }
 .pt-sheet.pt-more .pt-act { display: flex; flex-direction: column; align-items: center; gap: 6px; min-height: 44px; font-size: 12px; font-weight: 500; color: rgba(255, 255, 255, 0.9); letter-spacing: 0; }
 .pt-sheet.pt-more .pt-act-ic { width: 100%; height: 52px; border-radius: 16px; background: rgba(255, 255, 255, 0.1); display: grid; place-items: center; color: #fff; transition: background 0.2s ease, color 0.2s ease, transform 0.2s var(--pt-ease); }

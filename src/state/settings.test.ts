@@ -50,3 +50,30 @@ describe('settings persistence', () => {
     expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
   });
 });
+
+describe('settings validation', () => {
+  it('clamps out-of-range numbers', () => {
+    store[KEY] = JSON.stringify({ v: 2, fov: 500, eyeHeight: -3, headingOffset: 9999, pitchOffset: -9999 });
+    const s = loadSettings();
+    expect(s.fov).toBe(100);
+    expect(s.eyeHeight).toBe(0);
+    expect(s.headingOffset).toBe(180);
+    expect(s.pitchOffset).toBe(-45);
+    store[KEY] = JSON.stringify({ v: 2, fov: 1 });
+    expect(loadSettings().fov).toBe(40);
+  });
+  it('drops NaN/Infinity encoded as null or strings and invalid enums', () => {
+    store[KEY] = JSON.stringify({ v: 2, fov: null, eyeHeight: 'tall', eyeHeightMode: 'maybe', identifyProvider: 'gpt', showSky: 1, geminiModel: 7 });
+    expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+  it('survives corrupt JSON and non-object blobs', () => {
+    for (const raw of ['{not json', '[]', 'null', '"x"', '42', '']) {
+      store[KEY] = raw;
+      expect(loadSettings()).toEqual(DEFAULT_SETTINGS);
+    }
+  });
+  it('drops absurdly long strings', () => {
+    store[KEY] = JSON.stringify({ v: 2, aircraftProxy: 'x'.repeat(5000) });
+    expect(loadSettings().aircraftProxy).toBe(DEFAULT_SETTINGS.aircraftProxy);
+  });
+});

@@ -67,6 +67,14 @@ MSL, so pass `eyeElev` as MSL too. Label arrow assumes roughly heading-up screen
 attribution text, call `ctl.stop()` and `layer.destroy()` on teardown. Tests run in node; DOM and map code are
 type-checked only (not unit-tested). Run: `npx vitest run src/features/aircraft`.
 
+## Count and altitude datum
+- `controller.count` (getter) is the number of airborne aircraft in the latest poll (0 before the first); `controller.onCount(cb)`
+  fires with it after every successful poll (returns unsubscribe). UI wires the "N aircraft nearby" toggle subtitle to it.
+- `alt_geom` (and OpenSky `geo_altitude`) are WGS84-ellipsoidal; parsers flag them `altEllipsoidal`. The controller lazy-loads
+  `src/sensors/geoid.ts` (36 KB chunk, prefetched on `start()`), subtracts the undulation N (cached per 0.5 degree cell,
+  `msl.ts`) and clears the flag, so `Aircraft.altM` handed to listeners is MSL like the observer's eye elevation. Barometric-only
+  altitudes are left as is. If the chunk cannot load, uncorrected data is delivered. Aircraft with `onGround` are never drawn.
+
 ## Helper address and errors
 - `normalizeHelperUrl()` (used by `proxyProvider` and identify's `identifyUrl`): trims/removes spaces, adds a missing `https://`,
   upgrades `http://` to `https://` (mixed content) except localhost/LAN, drops `?query`/`#hash`/trailing slashes.
@@ -75,9 +83,6 @@ type-checked only (not unit-tested). Run: `npx vitest run src/features/aircraft`
 - `"ac": null` is an empty sky. Aircraft with a fix older than 90 s (`STALE_S`) are dropped by `Extrapolator.get`.
 
 ## Known limitations
-- Altitude datum: readsb `alt_geom` is height above the WGS84 ellipsoid, whereas the observer's eye elevation
-  is roughly MSL. The geoid undulation (up to about +-100 m depending on location) is not corrected, so
-  elevation angles to nearby/low aircraft can be slightly off. Falls back to `alt_baro` (pressure altitude,
-  also not true MSL) when `alt_geom` is missing.
+- Altitude datum: barometric altitude (fallback when `alt_geom` is missing) is pressure altitude, not true MSL (no QNH available).
 - Timestamps: `lastSeenTs` is computed from the client's receive clock minus the reported age
   (`seen_pos`/`seen`, or OpenSky `time - time_position`); server clocks are never compared with the device clock.

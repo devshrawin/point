@@ -56,6 +56,8 @@ export interface MoreSheetDeps {
   onMeasure?(): void;
   onGallery?(): void;
   onHorizon?(): void;
+  /** Aircraft currently in range (null = not loaded / switched off); shown under the Aircraft switch. */
+  getAircraftCount?(): number | null;
 }
 
 export interface MoreSheet {
@@ -166,7 +168,9 @@ export function createMoreSheet(deps: MoreSheetDeps): MoreSheet {
     refresh();
   });
   const photoBtn = act('more-photo', 'camera', 'Photo', thenClose(deps.onPhoto));
-  const idBtn = act('more-identify', 'sparkle', "What's that?", thenClose(deps.onIdentify));
+  const idBtn = act('more-identify', 'sparkle', "What's that?", thenClose(() => {
+    if (deps.settings.get().aiIdentify) deps.onIdentify(); // never run the AI when the user turned it off
+  }));
   const acts = el('div', { class: 'pt-acts', role: 'group', 'aria-label': 'Quick actions' }, mapBtn, saveBtn, photoBtn, idBtn);
 
   // ---- where you are ----
@@ -289,6 +293,9 @@ export function createMoreSheet(deps: MoreSheetDeps): MoreSheet {
     setText(title, t ? t.name : 'Nothing picked yet');
     setText(sub, t ? targetSubtitle(t) : 'Point at something to see what it is');
     setDisabled(saveBtn, !t);
+    const aiOn = deps.settings.get().aiIdentify;
+    setHidden(idBtn, !aiOn);
+    setAttr(acts, 'data-n', aiOn ? '4' : '3');
 
     const h = deps.getHeight();
     const [ht, hs] = heightWords(h);
@@ -309,7 +316,14 @@ export function createMoreSheet(deps: MoreSheetDeps): MoreSheet {
     setAttr(cDot, 'data-s', c.status);
 
     const s = deps.settings.get();
-    for (const [k, sw] of toggles) sw.set(Boolean(s[k]));
+    for (const [k, sw] of toggles) {
+      sw.set(Boolean(s[k]));
+      if (k === 'showAircraft') {
+        const n = s.showAircraft ? deps.getAircraftCount?.() ?? null : null;
+        setText(sw.sub, n === null ? '' : n === 0 ? 'No aircraft nearby' : `${n} aircraft nearby`);
+        setHidden(sw.sub, n === null);
+      }
+    }
     const n = deps.getPinCount();
     setText(pinCount, String(n));
     setAttr(pinsTile, 'aria-label', `Saved pins, ${n}`);

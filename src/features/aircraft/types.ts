@@ -6,6 +6,8 @@ export interface Aircraft {
   lon: number;
   /** Altitude in metres above mean sea level (geometric preferred, else barometric). */
   altM: number;
+  /** True while `altM` is WGS84-ellipsoidal (readsb alt_geom, OpenSky geo_altitude); the controller converts it to MSL. */
+  altEllipsoidal?: boolean;
   trackDeg?: number;
   speedMps?: number;
   vertRateMps?: number;

@@ -382,6 +382,7 @@ export class Hud {
       this.label.classList.toggle('rough', a.rough);
       this.label.setAttribute('aria-label', `${a.name}, ${a.distanceText}${a.rough ? ', rough guess' : ''}. Show details`);
       this.clearBtn.classList.toggle('hidden', a.method !== 'poi');
+      this.clearBtn.parentElement?.classList.toggle('has-clear', a.method === 'poi');
       this.clearBtn.setAttribute('aria-label', `Stop following ${a.name}`);
       this.answerEl.classList.remove('hidden');
       this.statusEl.classList.add('hidden');

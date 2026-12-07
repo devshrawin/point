@@ -12,15 +12,20 @@ export const TILE_BYTES = TILE_SIZE * TILE_SIZE * 2;
 
 /** fetch() that aborts after `ms` (AbortSignal.timeout, or AbortController fallback for older Safari). */
 export async function fetchWithTimeout(url: string, init: RequestInit = {}, ms = FETCH_TIMEOUT_MS): Promise<Response> {
-  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+  const outer = init.signal ?? undefined; // caller's cancellation, combined with the timeout
+  if (!outer && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
     return fetch(url, { ...init, signal: AbortSignal.timeout(ms) });
   }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
+  const onAbort = (): void => ctrl.abort();
+  if (outer?.aborted) ctrl.abort();
+  else outer?.addEventListener('abort', onAbort, { once: true });
   try {
     return await fetch(url, { ...init, signal: ctrl.signal });
   } finally {
     clearTimeout(timer);
+    outer?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -28,7 +33,7 @@ export async function fetchWithTimeout(url: string, init: RequestInit = {}, ms =
  * Returns TILE_SIZE*TILE_SIZE elevations in metres, row-major. Int16Array (whole metres, INVALID_ELEVATION
  * = no data) is stored as is; a Float32Array (NaN = no data) is rounded into an Int16Array on insert.
  */
-export type TileFetcher = (z: number, x: number, y: number) => Promise<Int16Array | Float32Array>;
+export type TileFetcher = (z: number, x: number, y: number, signal?: AbortSignal) => Promise<Int16Array | Float32Array>;
 
 function toInt16(t: Int16Array | Float32Array): Int16Array {
   if (t instanceof Int16Array) return t;
@@ -56,9 +61,10 @@ export function decodeTerrarium(rgba: ArrayLike<number>): Int16Array {
 
 export const TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 
-export const fetchTerrariumTile: TileFetcher = async (z, x, y) => {
+export const fetchTerrariumTile: TileFetcher = async (z, x, y, signal) => {
   const res = await fetchWithTimeout(
     TERRARIUM_URL.replace('{z}', `${z}`).replace('{x}', `${x}`).replace('{y}', `${y}`),
+    signal ? { signal } : {},
   );
   if (!res.ok) throw new Error(`Elevation tile ${z}/${x}/${y}: HTTP ${res.status}`);
   const blob = await res.blob();
@@ -96,6 +102,37 @@ export interface TerrainOptions {
   maxTiles?: number;
   /** Cache budget in bytes (default, if neither option is given: 64 tiles = 8 MB). */
   maxBytes?: number;
+  /** Max tile requests in flight at once (default 6); the rest queue, nearest first. */
+  maxConcurrent?: number;
+}
+
+/** Per-request options: `priority` (lower loads first, e.g. distance from the observer) and `signal` (cancel when no longer needed). */
+export interface LoadOptions {
+  signal?: AbortSignal;
+  priority?: number;
+}
+
+const DEFAULT_TILE_CONCURRENCY = 6;
+/** Zoom and probe radius of the shared observer-ground datum (Terrain.groundAt). */
+export const GROUND_ZOOM = 14;
+const GROUND_RADIUS_M = 25;
+/** Background prefetch queues behind any interactive (distance-prioritised) request. */
+const PREFETCH_PRIORITY = 1e9;
+
+interface TileJob {
+  key: string;
+  z: number;
+  x: number;
+  y: number;
+  priority: number;
+  seq: number;
+  started: boolean;
+  ctl: AbortController;
+  /** Callers still interested; the fetch is cancelled (or dequeued) only when this reaches zero. */
+  waiters: number;
+  promise: Promise<Int16Array>;
+  resolve: (d: Int16Array) => void;
+  reject: (e: Error) => void;
 }
 
 export interface TileRef {
@@ -169,9 +206,13 @@ export function tilesForRadius(lat: number, lon: number, z: number, rMin: number
 
 export class Terrain {
   private readonly cache = new Map<string, Int16Array>(); // insertion order = LRU order
-  private readonly pending = new Map<string, Promise<Int16Array>>();
   private readonly failures = new Map<string, { at: number; error: Error }>();
   private readonly maxTiles: number;
+  private readonly maxConcurrent: number;
+  private readonly queue: TileJob[] = [];
+  private readonly jobs = new Map<string, TileJob>();
+  private active = 0;
+  private seq = 0;
 
   constructor(
     private readonly fetchTile: TileFetcher = fetchTerrariumTile,
@@ -180,6 +221,7 @@ export class Terrain {
     const byBytes = opts.maxBytes === undefined ? undefined : opts.maxBytes / TILE_BYTES;
     const cap = Math.min(opts.maxTiles ?? Infinity, byBytes ?? Infinity);
     this.maxTiles = Math.max(1, Math.floor(Number.isFinite(cap) ? cap : 64));
+    this.maxConcurrent = Math.max(1, Math.floor(opts.maxConcurrent ?? DEFAULT_TILE_CONCURRENCY));
   }
 
   private tileCoords(z: number, gx: number, gy: number): { tx: number; ty: number; px: number; py: number } {
@@ -196,36 +238,115 @@ export class Terrain {
     };
   }
 
-  private loadTile(z: number, x: number, y: number): Promise<Int16Array> {
+  /**
+   * Cache -> failure cooldown -> shared job. Jobs are queued (lowest `priority` first, then FIFO) and at most
+   * `maxConcurrent` run at once. Each caller can cancel via `signal`: its promise rejects at once, and the
+   * underlying request is dropped or aborted only when no other caller still wants the tile.
+   */
+  private loadTile(z: number, x: number, y: number, opts: LoadOptions = {}): Promise<Int16Array> {
     const key = `${z}/${x}/${y}`;
     const hit = this.cached(z, x, y);
     if (hit) return Promise.resolve(hit);
-    const inflight = this.pending.get(key);
-    if (inflight) return inflight;
-    const failed = this.failures.get(key);
-    if (failed && Date.now() - failed.at < FAILURE_COOLDOWN_MS) return Promise.reject(failed.error);
-    const p = this.fetchTile(z, x, y).then(
-      (raw) => {
-        const data = toInt16(raw);
-        this.pending.delete(key);
-        this.failures.delete(key);
-        this.cache.set(key, data);
-        while (this.cache.size > this.maxTiles) {
-          this.cache.delete(this.cache.keys().next().value as string);
-          this.memo = null;
-        }
-        return data;
-      },
-      (err: unknown) => {
-        this.pending.delete(key);
-        const error = err instanceof Error ? err : new Error(String(err));
-        this.failures.set(key, { at: Date.now(), error });
-        if (this.failures.size > MAX_FAILURES) this.failures.delete(this.failures.keys().next().value as string);
-        throw error;
-      },
-    );
-    this.pending.set(key, p);
-    return p;
+    const { signal } = opts;
+    if (signal?.aborted) return Promise.reject(abortError());
+    let job = this.jobs.get(key);
+    if (job?.ctl.signal.aborted) job = undefined; // being torn down: start afresh
+    if (!job) {
+      const failed = this.failures.get(key);
+      if (failed && Date.now() - failed.at < FAILURE_COOLDOWN_MS) return Promise.reject(failed.error);
+      job = this.enqueue(key, z, x, y, opts.priority ?? 0);
+    } else if (opts.priority !== undefined && opts.priority < job.priority) {
+      job.priority = opts.priority;
+    }
+    job.waiters++;
+    const j = job;
+    if (!signal) return j.promise;
+    return new Promise<Int16Array>((resolve, reject) => {
+      const onAbort = (): void => {
+        reject(abortError());
+        this.release(j);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      j.promise.then(
+        (d) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(d);
+        },
+        (e) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(e);
+        },
+      );
+    });
+  }
+
+  private enqueue(key: string, z: number, x: number, y: number, priority: number): TileJob {
+    let resolve!: (d: Int16Array) => void;
+    let reject!: (e: Error) => void;
+    const promise = new Promise<Int16Array>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    promise.catch(() => undefined); // waiters handle it; a job whose waiters all left must not be an unhandled rejection
+    const job: TileJob = { key, z, x, y, priority, seq: this.seq++, started: false, ctl: new AbortController(), waiters: 0, promise, resolve, reject };
+    this.jobs.set(key, job);
+    this.queue.push(job);
+    this.pump();
+    return job;
+  }
+
+  /** A caller gave up: drop a queued job nobody wants, or abort its running request. */
+  private release(job: TileJob): void {
+    if (--job.waiters > 0) return;
+    if (!job.started) {
+      const i = this.queue.indexOf(job);
+      if (i >= 0) this.queue.splice(i, 1);
+      this.jobs.delete(job.key);
+      job.reject(abortError());
+    } else job.ctl.abort();
+  }
+
+  private pump(): void {
+    while (this.active < this.maxConcurrent && this.queue.length > 0) {
+      let bi = 0;
+      for (let i = 1; i < this.queue.length; i++) {
+        const q = this.queue[i]!;
+        const b = this.queue[bi]!;
+        if (q.priority < b.priority || (q.priority === b.priority && q.seq < b.seq)) bi = i;
+      }
+      const job = this.queue.splice(bi, 1)[0]!;
+      job.started = true;
+      this.active++;
+      this.fetchTile(job.z, job.x, job.y, job.ctl.signal).then(
+        (raw) => {
+          const data = toInt16(raw);
+          this.finish(job);
+          this.failures.delete(job.key);
+          this.cache.set(job.key, data);
+          while (this.cache.size > this.maxTiles) {
+            this.cache.delete(this.cache.keys().next().value as string);
+            this.memo = null;
+          }
+          job.resolve(data);
+        },
+        (err: unknown) => {
+          this.finish(job);
+          const error = err instanceof Error ? err : new Error(String(err));
+          // A cancelled request says nothing about the tile: no failure cooldown.
+          if (!job.ctl.signal.aborted) {
+            this.failures.set(job.key, { at: Date.now(), error });
+            if (this.failures.size > MAX_FAILURES) this.failures.delete(this.failures.keys().next().value as string);
+          }
+          job.reject(job.ctl.signal.aborted ? abortError() : error);
+        },
+      );
+    }
+  }
+
+  private finish(job: TileJob): void {
+    this.active--;
+    if (this.jobs.get(job.key) === job) this.jobs.delete(job.key);
+    this.pump();
   }
 
   private cached(z: number, x: number, y: number): Int16Array | undefined {
@@ -329,13 +450,13 @@ export class Terrain {
   }
 
   /** Bilinearly interpolated elevation in metres; fetches tiles as needed. Rejects if a tile fails. */
-  async getElevation(lat: number, lon: number, z: number): Promise<number> {
+  async getElevation(lat: number, lon: number, z: number, opts: LoadOptions = {}): Promise<number> {
     const fast = this.lookup(lat, lon, z);
     if (fast.value !== null) return fast.value;
     if (!fast.ready) {
       const { px } = this.neighbourhood(lat, lon, z);
       const unique = new Map(px.map((p) => [`${p.tx}/${p.ty}`, p]));
-      await Promise.all([...unique.values()].map((p) => this.loadTile(z, p.tx, p.ty)));
+      await Promise.all([...unique.values()].map((p) => this.loadTile(z, p.tx, p.ty, opts)));
     }
     const r = this.lookup(lat, lon, z);
     if (!r.ready) throw new Error('Elevation tile evicted while sampling');
@@ -348,8 +469,8 @@ export class Terrain {
    * surface models): the lowest of the centre and four points `radiusM` away. A roof-inflated centre
    * sample would otherwise make the observer look lower than they are. Fetches tiles as needed.
    */
-  async getGroundElevation(lat: number, lon: number, z: number, radiusM = 25): Promise<number> {
-    const centre = await this.getElevation(lat, lon, z);
+  async getGroundElevation(lat: number, lon: number, z: number, radiusM = 25, opts: LoadOptions = {}): Promise<number> {
+    const centre = await this.getElevation(lat, lon, z, opts);
     const dLat = radiusM / 111_195;
     const dLon = dLat / Math.max(0.05, Math.cos((lat * Math.PI) / 180));
     let min = centre;
@@ -357,13 +478,22 @@ export class Terrain {
     await Promise.all(
       probes.map(async ([la, lo]) => {
         try {
-          min = Math.min(min, await this.getElevation(la, lo, z));
+          min = Math.min(min, await this.getElevation(la, lo, z, opts));
         } catch {
           /* neighbour unavailable: centre stands */
         }
       }),
     );
     return min;
+  }
+
+  /**
+   * THE ground datum under the observer, shared by the height estimate (GPS altitude - ground) and the
+   * ray-march start (ground + eye height) so both agree: lowest of the centre and four points 25 m away
+   * at GROUND_ZOOM, which ignores roof-inflated DEM cells. Use this, not getGroundElevation(…, 12).
+   */
+  async groundAt(lat: number, lon: number, opts: LoadOptions = {}): Promise<number> {
+    return this.getGroundElevation(lat, lon, GROUND_ZOOM, GROUND_RADIUS_M, opts);
   }
 
   /** True if the tile is cached right now. */
@@ -389,9 +519,10 @@ export class Terrain {
     const worker = async (): Promise<void> => {
       while (next < list.length) {
         if (signal?.aborted) throw abortError();
-        const t = list[next++]!;
+        const idx = next++;
+        const t = list[idx]!;
         try {
-          await this.loadTile(t.z, t.x, t.y);
+          await this.loadTile(t.z, t.x, t.y, { priority: PREFETCH_PRIORITY + idx, signal });
         } catch {
           failed++;
         }

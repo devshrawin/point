@@ -10,7 +10,7 @@ type from `../ar/pois`. All exports via `index.ts`. Azimuth = degrees clockwise 
   `eyeElev` is ABSOLUTE (DEM ground + eye height, as in the ray cast). Prefetches the needed tiles up front (`horizonTiles`, concurrency 6, progress 0..0.9), then marches
   synchronously on great-circle positions with 30 m steps growing to 300 m, capped at 3 DEM pixels (`marchStep`)
   (`stepAt`), elevation angle = atan2(h - eye - curvatureDrop(d), d) (k = 0.13 refraction from geo/math), max per azimuth.
-  Zoom by distance 13 (<5 km) / 12 (<20 km) / 11. Yields to the event loop every `batch` (12) azimuths;
+  Zoom by distance 13 (<5 km) / 12 (<20 km) / 11. Yields to the event loop every `batch` (45) azimuths;
   rejects with an `AbortError` when `signal` aborts. Results cached in memory (6 entries) by
   lat/lon rounded to 0.001 deg (~100 m), eyeElev rounded to 1 m, azStep, maxDist and terrain/sampler id; profiles with missing > 2% are not cached; `clearHorizonCache()`.
 - `ElevationSampler = (lat, lon, zoom) => number|null` (sync); `terrainSampler(terrain)` reads loaded tiles

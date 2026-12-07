@@ -38,8 +38,8 @@ export function parseReadsb(json: unknown, nowMs: number): Aircraft[] {
     const hex = str(raw.hex);
     if (lat === undefined || lon === undefined || !hex) continue;
     const onGround = raw.alt_baro === 'ground';
-    // Known limitation: alt_geom is height above the WGS84 ellipsoid, while observer eye elevation is
-    // ~MSL. The geoid offset (up to ~±100 m worldwide) is not corrected. See README.
+    // alt_geom is height above the WGS84 ellipsoid, while observer eye elevation is ~MSL. Flag it so the
+    // controller subtracts the geoid undulation (see msl.ts).
     const altGeomFt = num(raw.alt_geom);
     const altBaroFt = num(raw.alt_baro);
     const altFt = altGeomFt ?? altBaroFt ?? 0;
@@ -52,6 +52,7 @@ export function parseReadsb(json: unknown, nowMs: number): Aircraft[] {
       lat,
       lon,
       altM: onGround ? 0 : altFt * FT_TO_M,
+      altEllipsoidal: !onGround && altGeomFt !== undefined,
       trackDeg: num(raw.track),
       speedMps: gs === undefined ? undefined : gs * KT_TO_MPS,
       vertRateMps: rate === undefined ? undefined : rate * FPM_TO_MPS,
@@ -87,6 +88,7 @@ export function parseOpenSky(json: unknown, nowMs: number): Aircraft[] {
       lat,
       lon,
       altM: num(s[13]) ?? num(s[7]) ?? 0,
+      altEllipsoidal: num(s[13]) !== undefined && s[8] !== true,
       trackDeg: num(s[10]),
       speedMps: num(s[9]),
       vertRateMps: num(s[11]),

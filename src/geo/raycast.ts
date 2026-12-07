@@ -1,6 +1,6 @@
 import { BuildingStore, firstBuildingHit } from './buildings';
 import { curvatureDrop, destination, toRad, type LatLon } from './math';
-import type { Terrain } from './terrain';
+import { GROUND_ZOOM, type Terrain } from './terrain';
 
 export type Method = 'terrain' | 'building' | 'none' | 'manual';
 
@@ -13,6 +13,8 @@ export interface RayInput {
   pitch: number;
   maxDist?: number;
   accuracyDeg?: number;
+  /** Horizontal GPS accuracy (m). Lets a fix that landed just outside the observer's own building ignore that building. */
+  gpsAccuracyM?: number;
   useBuildings?: boolean;
 }
 
@@ -44,13 +46,14 @@ export interface RaycastDeps {
   buildings?: BuildingStore;
   /** Called for non-fatal problems (e.g. Overpass down). */
   onWarning?: (msg: string) => void;
+  /** Aborts tile fetches of a stale estimate (the user turned away). */
+  signal?: AbortSignal;
 }
 
 const BUILDING_RANGE = 2000;
 const MIN_EYE_HEIGHT = 0.5;
 /** A slow Overpass must not hold back the terrain answer; the load keeps running and fills the cache. */
 export const BUILDING_LOAD_TIMEOUT_MS = 6000;
-const GROUND_ZOOM = 14;
 
 export const zoomForDistance = (d: number): number => (d < 2000 ? 14 : d < 10000 ? 13 : 12);
 
@@ -64,9 +67,10 @@ const sideZoomForDistance = (d: number): number => (d < SIDE_COARSE_FROM ? zoomF
 /** Step size grows with distance: 10 m near, up to 150 m far. */
 export const stepForDistance = (d: number): number => Math.min(150, Math.max(10, d * 0.03));
 
-async function elevationAt(terrain: Terrain, p: LatLon, z: number): Promise<number> {
+/** `priority` = distance from the observer: nearer tiles load first. */
+async function elevationAt(terrain: Terrain, p: LatLon, z: number, priority = 0, signal?: AbortSignal): Promise<number> {
   const v = terrain.sample(p.lat, p.lon, z);
-  return v ?? terrain.getElevation(p.lat, p.lon, z);
+  return v ?? terrain.getElevation(p.lat, p.lon, z, { priority, signal });
 }
 
 interface Ray {
@@ -93,6 +97,7 @@ async function marchTerrain(
   r: Ray,
   maxDist: number,
   zoomFor: ZoomFor = zoomForDistance,
+  signal?: AbortSignal,
 ): Promise<{ distance: number; elevation: number } | null> {
   let prev = 0;
   let d = stepForDistance(0);
@@ -101,7 +106,7 @@ async function marchTerrain(
   for (;;) {
     d = Math.min(d, maxDist);
     const p = destination(r.origin, r.bearing, d);
-    const ground = await elevationAt(terrain, p, zoomFor(d));
+    const ground = await elevationAt(terrain, p, zoomFor(d), d, signal);
     if (ground > maxGround) maxGround = ground;
     const h = rayHeight(r, d);
     if (h <= ground) {
@@ -111,7 +116,7 @@ async function marchTerrain(
       let hiGround = ground;
       for (let i = 0; i < 14; i++) {
         const mid = (lo + hi) / 2;
-        const g = await elevationAt(terrain, destination(r.origin, r.bearing, mid), zoomFor(mid));
+        const g = await elevationAt(terrain, destination(r.origin, r.bearing, mid), zoomFor(mid), mid, signal);
         if (rayHeight(r, mid) <= g) {
           hi = mid;
           hiGround = g;
@@ -151,11 +156,12 @@ export async function estimateTarget(rawInput: RayInput, deps: RaycastDeps): Pro
   const maxDist = input.maxDist ?? 50_000;
   const acc = input.accuracyDeg ?? 15;
   const origin: LatLon = { lat: input.lat, lon: input.lon };
-  const ground0 = await elevationAt(terrain, origin, GROUND_ZOOM);
+  // Same datum as the height estimate (Terrain.groundAt), so GPS-altitude - ground + ground = GPS altitude.
+  const ground0 = await terrain.groundAt(origin.lat, origin.lon, { priority: -1, signal: deps.signal });
   const eyeAbs = ground0 + input.eyeHeight;
   const base: Ray = { origin, eyeAbs, bearing: input.bearing, pitch: input.pitch };
 
-  const main = await marchTerrain(terrain, base, maxDist);
+  const main = await marchTerrain(terrain, base, maxDist, zoomForDistance, deps.signal);
   let result: TargetEstimate = {
     method: 'none',
     distance: 0,
@@ -178,7 +184,7 @@ export async function estimateTarget(rawInput: RayInput, deps: RaycastDeps): Pro
       const hit = firstBuildingHit(list, origin, input.bearing, range, (d) => {
         const g = terrain.sample(...latLonArgs(destination(origin, input.bearing, d)), GROUND_ZOOM) ?? ground0;
         return rayHeight(base, d) - g;
-      });
+      }, { accuracyM: input.gpsAccuracyM, eyeHeight: input.eyeHeight });
       if (hit && hit.distance < distance) {
         distance = hit.distance;
         method = 'building';
@@ -198,7 +204,7 @@ export async function estimateTarget(rawInput: RayInput, deps: RaycastDeps): Pro
   result.uncertainty =
     method === 'building'
       ? buildingUncertainty(base, acc, distance)
-      : await uncertainty(terrain, base, maxDist, acc, distance, deps.onWarning);
+      : await uncertainty(terrain, base, maxDist, acc, distance, deps.onWarning, deps.signal);
   return result;
 }
 
@@ -237,12 +243,13 @@ async function uncertainty(
   acc: number,
   mainDist: number,
   onWarning?: (msg: string) => void,
+  signal?: AbortSignal,
 ): Promise<Uncertainty> {
   const [leftBearing, rightBearing] = bearingsOf(base, acc);
   // Side rays only need to bracket the main hit: stop at 1.5x its distance (never past maxDist).
   const sideMax = Math.min(maxDist, mainDist * SIDE_RANGE_FACTOR);
   const side = (r: Ray): Promise<{ distance: number; elevation: number } | null> =>
-    marchTerrain(terrain, r, sideMax, sideZoomForDistance);
+    marchTerrain(terrain, r, sideMax, sideZoomForDistance, signal);
   const settled = await Promise.allSettled([
     side({ ...base, pitch: Math.max(-90, base.pitch - 0.5) }),
     side({ ...base, pitch: Math.min(90, base.pitch + 0.5) }),
@@ -251,6 +258,7 @@ async function uncertainty(
   ]);
   // A failed side ray (e.g. a tile did not load) is treated as open-ended: the main hit stands.
   const results = settled.map((s) => (s.status === 'fulfilled' ? s.value : null));
+  if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
   const failed = settled.find((s) => s.status === 'rejected');
   if (failed) onWarning?.('Uncertainty band incomplete: some terrain tiles failed to load');
   const [, , left, right] = results;

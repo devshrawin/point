@@ -1,3 +1,4 @@
+import './start.css';
 import { el } from './dom';
 
 const ICON = (path: string): SVGSVGElement => {
@@ -23,13 +24,13 @@ export function buildStartScreen(onStart: () => void): HTMLElement {
   if (insecure) {
     warnings.push(
       el('p', { class: 'warn', 'data-testid': 'warn-insecure', role: 'alert' },
-        '⚠ This page is not served over HTTPS. Camera, location and motion sensors are blocked by the browser. HTTPS is required: open it via https:// (or localhost) to start.'),
+        '⚠ This page is not secure, so your browser blocks the camera, location and motion. Open Point from its https:// address to start.'),
     );
   }
   if (/firefox|fxios/i.test(navigator.userAgent)) {
     warnings.push(
       el('p', { class: 'warn', 'data-testid': 'warn-firefox', role: 'alert' },
-        '⚠ Firefox does not provide absolute compass orientation, so the heading will not work. Use Safari (iOS) or Chrome (Android).'),
+        '⚠ Firefox cannot read the compass, so Point will not know where you are pointing. Use Safari on iPhone or Chrome on Android.'),
     );
   }
   return el(
@@ -41,13 +42,16 @@ export function buildStartScreen(onStart: () => void): HTMLElement {
       el('p', { class: 'lead' }, 'Aim your phone at anything. See it on the map.'),
       ...warnings,
       el('ul', { class: 'feats' },
-        feature(ICON(I_AIM), 'Auto distance', 'Terrain and buildings tell you how far away it is.'),
-        feature(ICON(I_MAP), 'Pin it', 'Lock targets, navigate to them, share or export.'),
-        feature(ICON(I_PLANE), 'Look up too', 'Peaks, aircraft, sun and moon labelled in the camera.'),
+        feature(ICON(I_AIM), 'How far is it?', 'Point at something and see its distance.'),
+        feature(ICON(I_MAP), 'See it on the map', 'Save spots, get directions, share them.'),
+        feature(ICON(I_PLANE), 'Look up too', 'Peaks, planes, the sun and the moon.'),
       ),
       el('button', { class: 'btn primary big', 'data-testid': 'start-button', onclick: onStart, ...(insecure ? { disabled: '', 'aria-disabled': 'true' } : {}) }, 'Start'),
-      el('p', { class: 'fine notes' }, 'Needs camera, location and motion permission. Works best outdoors with a clear view.'),
-      el('p', { class: 'fine notes' }, 'Everything is processed on your device. Only map, elevation and place queries go to public servers.'),
+      el('p', { class: 'fine notes' }, 'Point will ask to use your camera, motion and location. Works best outdoors.'),
+      // Truthful against the code: POIs/buildings are fetched from Overpass with the position in the query,
+      // Identify (optional, off until enabled) sends one JPEG and a coarse position only when tapped, and
+      // nothing is uploaded to a Point server (pins and settings live in localStorage only).
+      el('p', { class: 'fine notes', 'data-testid': 'privacy-line' }, 'Camera and motion stay on your phone. Your location is sent to public map servers to find nearby places; Point keeps no location history. The optional Identify feature sends one photo only when you tap it.'),
     ),
   );
 }

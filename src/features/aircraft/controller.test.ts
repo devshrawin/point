@@ -4,6 +4,8 @@ import opensky from './fixtures/opensky.json';
 import { createAircraftController } from './controller';
 import { createAircraftSource } from './sources';
 
+vi.mock('./msl', async (orig) => ({ ...(await orig<typeof import('./msl')>()), loadGeoid: async () => null }));
+
 const obs = { lat: 40.64, lon: -73.78, eyeElev: 2 };
 const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
@@ -139,5 +141,45 @@ describe('stop() with a fetch in flight', () => {
       // (the source may try its next provider after a failure; the controller must not poll again)
       expect(fetchImpl.mock.calls.length).toBeLessThanOrEqual(kind === 'ok' ? 1 : 3);
     }
+  });
+});
+
+describe('MSL conversion and count', () => {
+  const airborne = (over = {}) => ({ id: 'abc123', lat: 47.4, lon: 8.5, altM: 1000, onGround: false, lastSeenTs: Date.now(), altEllipsoidal: true, ...over });
+  it('subtracts geoid undulation from ellipsoidal altitudes and exposes the airborne count', async () => {
+    const source = {
+      nextAllowedAt: () => 0,
+      fetchNearby: vi.fn(async () => ({ provider: 'x', aircraft: [airborne(), airborne({ id: 'b', onGround: true, altM: 0, altEllipsoidal: false }), airborne({ id: 'c', altEllipsoidal: false })] })),
+    } as never;
+    const n = vi.fn(() => 48);
+    const c = createAircraftController({ getObserver: () => obs, source, isHidden: () => false, loadGeoid: async () => n });
+    const counts: number[] = [];
+    c.onCount((k) => counts.push(k));
+    expect(c.count).toBe(0);
+    c.start();
+    await vi.advanceTimersByTimeAsync(5);
+    const a = c.getAircraft();
+    expect(a.find((x) => x.id === 'abc123')!.altM).toBe(952);
+    expect(a.find((x) => x.id === 'abc123')!.altEllipsoidal).toBeUndefined();
+    expect(a.find((x) => x.id === 'c')!.altM).toBe(1000); // baro-only: untouched
+    expect(c.count).toBe(2);
+    expect(counts).toEqual([2]);
+    c.stop();
+  });
+  it('negative undulation raises MSL; geoid load failure leaves data usable', async () => {
+    const mk = (load: () => Promise<((a: number, b: number) => number) | null>) => {
+      const source = { nextAllowedAt: () => 0, fetchNearby: async () => ({ provider: 'x', aircraft: [airborne({ lat: 19, lon: 73 })] }) } as never;
+      return createAircraftController({ getObserver: () => obs, source, isHidden: () => false, loadGeoid: load });
+    };
+    const c1 = mk(async () => () => -60);
+    c1.start();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(c1.getAircraft()[0]!.altM).toBe(1060);
+    c1.stop();
+    const c2 = mk(async () => { throw new Error('chunk'); });
+    c2.start();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(c2.getAircraft()[0]!.altM).toBe(1000);
+    c2.stop();
   });
 });
