@@ -117,6 +117,7 @@ async function routeSynthetic(context, scenario, log) {
     }
     if (url.includes('proxy.test') && url.endsWith('/identify')) {
       const h = { ...cors, 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-expose-headers': 'Retry-After' };
+      if (identifyMode === 'offline') return route.abort('internetdisconnected');
       if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: h });
       identifyPosts.push(route.request().postData() ?? '');
       if (identifyMode === 'delay') await new Promise((r) => setTimeout(r, 4000));
@@ -1210,9 +1211,7 @@ try {
     // Repeated taps while loading: one request only.
     identifyMode = 'delay';
     identifyPosts.length = 0;
-    await btn.click();
-    await btn.click({ force: true }).catch(() => undefined);
-    await btn.click({ force: true }).catch(() => undefined);
+    await page.evaluate(() => { const b = document.querySelector('[data-testid="identify-button"]'); b.click(); b.click(); b.click(); }); // rapid repeated taps
     await card.locator('[data-testid="identify-cancel"]').waitFor();
     await page.waitForTimeout(300);
     assert.equal(identifyPosts.length, 1, 'repeated taps send one request');
@@ -1225,18 +1224,17 @@ try {
     assert.ok((await card.locator('.pt-id-error').innerText()).length > 3, '500 shows an error banner');
     await card.getByRole('button', { name: 'Close' }).click();
     // Offline banner, then recovery.
-    identifyMode = 'ok';
-    await context.setOffline(true);
+    identifyMode = 'offline'; // requests fail like a dropped connection (route.fulfill would mask setOffline)
     await btn.click();
     await card.locator('.pt-id-error').waitFor();
     assert.match(await card.locator('.pt-id-error').innerText(), /Could not reach|connection|offline|network/i, 'offline banner');
-    await context.setOffline(false);
+    identifyMode = 'ok';
     await card.getByRole('button', { name: 'Close' }).click();
     await btn.click();
     await card.locator('.pt-id-title', { hasText: 'Testhorn' }).waitFor();
     await card.getByRole('button', { name: 'Close' }).click();
     // Consent was for the helper: switching to Google asks again.
-    await page.evaluate(() => {
+    await context.addInitScript(() => { // runs after openApp's settings init script on every load
       const s = JSON.parse(localStorage.getItem('point.settings.v1'));
       s.identifyProvider = 'gemini-key';
       localStorage.setItem('point.settings.v1', JSON.stringify(s));

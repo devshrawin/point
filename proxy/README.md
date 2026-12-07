@@ -85,7 +85,7 @@ IDENTIFY_RATE_PER_MIN = "10"               # optional; per-IP, best effort; 0 di
   worker cannot become an open paid relay. (The aircraft route still works without it.)
 - Request: `POST /identify`, `Content-Type: application/json`, body <= 1.5 MB:
   `{ "image": "<base64 JPEG, no data: prefix>", "context": { user:{lat,lon}, heading, pitch,
-  target:{lat,lon,distanceM,elevationM,method}, pois:[{name,kind,distanceM,bearingDeg}] (max 8), localTime } }`.
+  target:{lat,lon,elevationM,method}, pois:[{name,kind,distanceM,bearingDeg}] (max 8), localTime } }`.
 - Optional `"provider": "claude" | "gemini"` in the body picks the model vendor; otherwise `IDENTIFY_PROVIDER`
   (default `claude`). If that provider's key is not set the worker answers `400` ("provider ... is not configured").
 - Response: `{ name, kind, confidence (0-1), summary, facts[], usedContext[] }`. If the model's

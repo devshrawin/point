@@ -690,7 +690,7 @@ export function mountApp(root: HTMLElement): void {
             airFirst = false;
             if (u.aircraft.length === 0) toast('No aircraft within 40 km right now', 'info', 4000);
           }
-          airCount = u.aircraft.length;
+          airCount = airCtl?.count ?? u.aircraft.length;
           moreSheet.refresh();
           airLayer.setData(u.aircraft);
           airMap?.update(u.aircraft);
