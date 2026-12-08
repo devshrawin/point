@@ -176,7 +176,7 @@ export class SettingsSheet extends Sheet {
       createIdentifyProviderSection(s, set),
       aiNote,
       glabel('Buildings'),
-      group(sw('Look for buildings within 2 km', s.buildings, (v) => set('buildings', v), 'set-buildings', 'Uses OpenStreetMap, so you can aim at a building.', ['building2', '#8e8e93'])),
+      group(sw('Aim at buildings', s.buildings, (v) => set('buildings', v), 'set-buildings', 'Looks up buildings on OpenStreetMap so a building in your way is what you hit, not the ground behind it.', ['building2', '#8e8e93'])),
       glabel('Compass fine-tuning'),
       group(
         offset.row,

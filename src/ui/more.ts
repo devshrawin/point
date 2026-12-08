@@ -213,6 +213,7 @@ export function createMoreSheet(deps: MoreSheetDeps): MoreSheet {
     [
       ['showSky', 'Sun & moon', 'sun', '#ffcc00', 'more-sky'],
       ['showSkyline', 'Mountain outlines', 'outline', '#34c759', 'more-skyline'],
+      ['buildings', 'Aim at buildings', 'building2', '#8e8e93', 'more-buildings'],
       ['showPois', 'Nearby place names', 'label', '#0a84ff', 'more-pois'],
       ['showAircraft', 'Aircraft', 'planeSmall', '#5ac8fa', 'more-aircraft'],
     ] as const

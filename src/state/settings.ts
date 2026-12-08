@@ -7,7 +7,7 @@ export interface Settings {
   eyeHeight: number;
   /** 'auto' estimates height above ground from GPS altitude; 'manual' uses eyeHeight. */
   eyeHeightMode: 'auto' | 'manual';
-  /** Check OSM buildings (Overpass) within ~2 km. */
+  /** Check OSM buildings (Overpass) along the aim, so a building in the way is what you hit (on by default: cities). */
   buildings: boolean;
   /** Horizontal camera field of view (degrees). */
   fov: number;
@@ -36,7 +36,7 @@ export const DEFAULT_SETTINGS: Settings = {
   useDeclination: true,
   eyeHeight: 1.6,
   eyeHeightMode: 'auto',
-  buildings: false,
+  buildings: true,
   fov: 53,
   pitchOffset: 0,
   showPois: true,
