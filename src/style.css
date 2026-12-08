@@ -74,6 +74,7 @@ body { position: fixed; inset: 0; overflow: hidden; touch-action: manipulation; 
   background: rgba(22, 24, 28, 0.64); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%);
   border: 0.5px solid rgba(255, 255, 255, 0.26); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 10px 30px rgba(10, 20, 40, 0.28); transition: transform 0.2s var(--ease); }
 .alabel:active { transform: scale(0.97); }
+.alabel.stale { opacity: 0.5; transition: opacity 0.2s; }
 .alabel.pop { animation: pop 0.6s var(--ease) both; }
 @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(0.96); } }
 .kicon { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; flex: none; background: linear-gradient(160deg, #5ad07a, #1f9d55); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 3px rgba(0, 0, 0, 0.25); transition: background 0.3s; }

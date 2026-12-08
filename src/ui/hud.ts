@@ -144,14 +144,17 @@ const MOVING_DEG_PER_S = 30;
 const SETTLE_MS = 450;
 /** A new name / status must hold this long before the label changes. */
 const DEBOUNCE_MS = 450;
-/** While aiming at the same thing, the distance text refreshes at most this often. */
-const SAME_NAME_MS = 700;
-/** Keep the last answer this long after losing it (longer while the phone is moving). */
-const KEEP_MS = 1200;
-const KEEP_MOVING_MS = 3000;
+/** While aiming at the same thing, the distance text refreshes at most this often (keeps up with a tilt sweep). */
+const SAME_NAME_MS = 250;
+/** From "no answer" to a first answer: the name must hold this long (a sweep must not starve it). */
+const FIRST_ANSWER_MS = 250;
+/** Keep the last answer (dimmed) this long after losing it (longer while the phone is moving). */
+const KEEP_MS = 900;
+const KEEP_MOVING_MS = 1500;
 const LOCKED_ON_MS = 2600;
 
-type View = { kind: 'answer'; a: Answer; key: string } | { kind: 'status'; status: string; key: string };
+/** `key` includes the numbers (a change means the text differs); `skey` is only WHAT we are looking at (name / status). */
+type View = { kind: 'answer'; a: Answer; key: string; skey: string } | { kind: 'status'; status: string; key: string; skey: string };
 
 export class Hud {
   readonly root: HTMLElement;
@@ -325,31 +328,40 @@ export class Hud {
     if (!this.lastInput) return;
     const { o, t, haveFix } = this.lastInput;
     const c = this.describe(o, t, haveFix);
-    if (c.key !== this.cand.key) this.cand = { key: c.key, since: now };
+    // Debounce on WHAT we look at (name/status), never on the numbers: while tilting, the distance text changes
+    // on every sample, which used to restart the wait forever so the label only caught up once the phone was still.
+    if (c.skey !== this.cand.key) this.cand = { key: c.skey, since: now };
     const s = this.shown;
     const held = now - this.cand.since;
     const moving = now < this.motion.movingUntil;
     let commit = false;
     let wait = 0;
-    if (!s) commit = c.kind === 'status' || held >= DEBOUNCE_MS;
-    else if (c.key === s.key) {
-      if (c.kind === 'answer' && s.kind === 'answer') s.a = c.a; // same words: refresh the numbers silently
+    if (!s) {
+      commit = c.kind === 'status' || held >= FIRST_ANSWER_MS;
+      if (!commit) wait = FIRST_ANSWER_MS - held;
+    } else if (c.skey === s.skey) {
       this.lostSince = 0;
+      this.label.classList.remove('stale');
+      if (c.key !== s.key) {
+        // Same thing, new numbers: refresh at a steady few Hz.
+        commit = now - this.lastCommit >= SAME_NAME_MS;
+        if (!commit) wait = SAME_NAME_MS - (now - this.lastCommit);
+      }
     } else if (s.kind === 'answer' && c.kind === 'status') {
       this.lostSince ||= now;
+      this.label.classList.add('stale'); // dim at once: the old answer no longer matches where we aim
       const keep = (moving ? KEEP_MOVING_MS : KEEP_MS) - (now - this.lostSince);
       if (keep <= 0) commit = true;
       else wait = keep;
-    } else if (s.kind === 'answer' && c.kind === 'answer' && s.a.name === c.a.name) {
-      commit = held >= DEBOUNCE_MS || now - this.lastCommit >= SAME_NAME_MS;
-      if (!commit) wait = Math.min(DEBOUNCE_MS - held, SAME_NAME_MS - (now - this.lastCommit));
+    } else if (s.kind === 'status' && c.kind === 'answer') {
+      commit = held >= FIRST_ANSWER_MS;
+      if (!commit) wait = FIRST_ANSWER_MS - held;
     } else {
       commit = held >= DEBOUNCE_MS;
       if (!commit) wait = DEBOUNCE_MS - held;
     }
-    if (!commit && !s) wait = DEBOUNCE_MS - held;
     if (commit) this.commit(c, now);
-    else if (s?.key !== c.key) this.schedule(Math.max(30, wait));
+    else if (s?.key !== c.key || !s) this.schedule(Math.max(30, wait));
   }
 
   private schedule(ms: number): void {
@@ -365,6 +377,7 @@ export class Hud {
     this.shown = v;
     this.lastCommit = now;
     this.lostSince = 0;
+    this.label.classList.remove('stale');
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -439,7 +452,7 @@ export class Hud {
       this.setText(this.dElev, '—');
       this.setText(this.dRange, '—');
       this.setText(this.dSpot, '—');
-      return { kind: 'status', status: s, key: `s:${s}` };
+      return { kind: 'status', status: s, key: `s:${s}`, skey: `s:${s}` };
     };
     if (!haveFix) return status('Finding your location…');
     if (o.heading === null || o.pitch === null) return status('Waiting for the compass…');
@@ -495,6 +508,6 @@ export class Hud {
       tall,
       method: t.method,
     };
-    return { kind: 'answer', a, key: `a:${name}|${distanceText}|${rough}|${t.method === 'poi'}` };
+    return { kind: 'answer', a, key: `a:${name}|${distanceText}|${rough}|${t.method === 'poi'}`, skey: `a:${name}|${t.method === 'poi'}` };
   }
 }
